@@ -30,6 +30,7 @@ const day = (value: string) => value.split('-').reverse().join('/')
 const timestamp = (value: string) => localTime.format(new Date(value))
 const names: Record<string, string> = { naive: 'Naive', linear: 'Hồi quy tuyến tính', xgboost_v1: 'XGBoost V1' }
 const ForecastHistoryChart = lazy(() => import('./ForecastHistoryChart'))
+const showBacktestChart = (import.meta.env.VITE_SHOW_BACKTEST_CHART ?? String(import.meta.env.DEV)) === 'true'
 export const statusLabels: Record<ForecastRecord['status'], string> = {
   active: 'Đang hiệu lực', awaiting_actual: 'Chờ giá chốt', settled: 'Đã có giá chốt',
 }
@@ -177,10 +178,10 @@ export function EvaluationPage() {
         </table>
       </div>
       <p>MAE và RMSE theo đồng/lượng. Đúng hướng gồm tăng, giảm và đi ngang.</p>
-      {chartError ? <p>Biểu đồ backtest chưa khả dụng.</p> : <img className="backtest-chart"
+      {showBacktestChart && (chartError ? <p>Biểu đồ backtest chưa khả dụng.</p> : <img className="backtest-chart"
         key={revision} src={apiUrl('/evaluation/backtest/chart')}
         alt="Giá thực tế và giá dự báo trên tập test, kèm biểu đồ so sánh MAE của ba phương pháp."
-        onError={() => setChartError(true)} />}
+        onError={() => setChartError(true)} />)}
     </section>}
   </>
 }
