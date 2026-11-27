@@ -1,0 +1,317 @@
+import { StrictMode, useCallback, useEffect, useState, type FormEvent } from 'react'
+import { createRoot } from 'react-dom/client'
+import { api, ApiError, errorMessage, type DecimalValue, type Portfolio, type Product, type Trade, type User } from './api'
+import { Market } from './Market'
+import { EvaluationPage, ForecastImpact, ForecastPage } from './Forecast'
+import { Overview } from './Overview'
+import { PortfolioAllocation } from './PortfolioAllocation'
+import './styles.css'
+
+const moneyFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
+const quantityFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 6 })
+const quoteTimeFormat = new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short' })
+const money = (value: DecimalValue | null) => value === null ? 'Chưa có báo giá' : moneyFormat.format(value) + ' ₫'
+const formatDate = (value: string) => value.split('-').reverse().join('/')
+const dateFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' })
+function today() {
+  const parts = Object.fromEntries(dateFormat.formatToParts(new Date()).map(part => [part.type, part.value]))
+  return [parts.year, parts.month, parts.day].join('-')
+}
+
+function AccountForm({ onLogin }: { onLogin: (token: string) => void }) {
+  const [registering, setRegistering] = useState(false)
+  const [email, setEmail] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [confirmationError, setConfirmationError] = useState(false)
+  const [notice, setNotice] = useState('')
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const fields = new FormData(form)
+    const credentials = { email: fields.get('email'), password: fields.get('password') }
+    setError('')
+    setConfirmationError(false)
+    setNotice('')
+    if (registering && credentials.password !== fields.get('confirmation')) {
+      setConfirmationError(true)
+      form.querySelector<HTMLInputElement>('[name="confirmation"]')?.focus()
+      return
+    }
+    setBusy(true)
+    try {
+      if (registering) {
+        await api('/auth/register', { method: 'POST', body: { ...credentials, full_name: fields.get('full_name') } })
+        setRegistering(false)
+        setShowPassword(false)
+        setNotice('Đã tạo tài khoản. Bạn có thể đăng nhập.')
+      } else {
+        const result = await api<{ access_token: string }>('/auth/login', { method: 'POST', body: credentials })
+        onLogin(result.access_token)
+      }
+    } catch (error) {
+      setError(errorMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="card account" aria-labelledby="account-title">
+      <h1 id="account-title">{registering ? 'Đăng ký tài khoản' : 'Đăng nhập'}</h1>
+      <p>{registering ? 'Tạo tài khoản để theo dõi danh mục vàng và lãi/lỗ cá nhân.' : 'Xem danh mục vàng cá nhân và lịch sử giao dịch của bạn.'}</p>
+      {notice && <p className="account-success" role="status">{notice}</p>}
+      <form key={String(registering)} onSubmit={submit} aria-busy={busy}>
+        {registering && <label>Họ và tên<input name="full_name" autoComplete="name" maxLength={100} required /></label>}
+        <label>Email<input name="email" type="email" value={email} onChange={event => setEmail(event.target.value)}
+          autoComplete="username" required maxLength={254} /></label>
+        <div className="account-password">
+          <label htmlFor="account-password">Mật khẩu</label>
+          <div className="password-field">
+            <input id="account-password" name="password" type={showPassword ? 'text' : 'password'}
+              autoComplete={registering ? 'new-password' : 'current-password'} required minLength={registering ? 8 : 1}
+              maxLength={128} aria-describedby={registering ? 'password-rule' : undefined} />
+            <button type="button" className="account-link" aria-controls="account-password" aria-pressed={showPassword}
+              aria-label="Hiện mật khẩu" onClick={() => setShowPassword(value => !value)}>{showPassword ? 'Ẩn' : 'Hiện'}</button>
+          </div>
+          {registering && <p className="account-hint" id="password-rule">Từ 8 đến 128 ký tự.</p>}
+        </div>
+        {registering && <div className="account-password">
+          <label htmlFor="account-confirmation">Xác nhận mật khẩu</label>
+          <input id="account-confirmation" name="confirmation" type="password" autoComplete="new-password" required maxLength={128}
+            aria-invalid={confirmationError} aria-describedby={confirmationError ? 'password-mismatch' : undefined}
+            onChange={() => setConfirmationError(false)} />
+          {confirmationError && <p className="error" id="password-mismatch" role="alert">Mật khẩu xác nhận chưa khớp.</p>}
+        </div>}
+        {error && <p className="error" role="alert">{error}</p>}
+        <button type="submit" disabled={busy}>{busy ? 'Đang xử lý…' : registering ? 'Đăng ký' : 'Đăng nhập'}</button>
+      </form>
+      <div className="account-switch">
+        <span>{registering ? 'Đã có tài khoản?' : 'Chưa có tài khoản?'}</span>
+        <button type="button" className="account-link" disabled={busy} onClick={() => {
+          setRegistering(!registering)
+          setShowPassword(false)
+          setConfirmationError(false)
+          setError('')
+          setNotice('')
+        }}>{registering ? 'Quay lại đăng nhập' : 'Đăng ký ngay'}</button>
+      </div>
+    </section>
+  )
+}
+
+function TradeForm({ products, editing, busy, onSave, onCancel }: {
+  products: Product[]; editing: Trade | null; busy: boolean
+  onSave: (body: object) => void; onCancel: () => void
+}) {
+  const [unit, setUnit] = useState('gram')
+  const units: Record<string, string> = { gram: 'gram', chi: 'chỉ', luong: 'lượng' }
+  return (
+    <form className="trade-form" onSubmit={(event) => {
+      event.preventDefault()
+      onSave(Object.fromEntries(new FormData(event.currentTarget)))
+    }}>
+      <label>Sản phẩm<select name="product_id" required defaultValue={editing?.product_id ?? products[0]?.id}>
+        {products.map(product => <option key={product.id} value={product.id}>{product.name} · {product.region}</option>)}
+      </select></label>
+      <label>Loại<select name="type" defaultValue={editing?.type ?? 'BUY'}><option value="BUY">Mua</option><option value="SELL">Bán</option></select></label>
+      <label>Ngày giao dịch<input name="transaction_date" type="date" max={today()} defaultValue={editing?.transaction_date ?? today()} required /></label>
+      <label>Đơn vị<select name="unit" value={unit} onChange={event => {
+        if (!editing || window.confirm('Đổi đơn vị sẽ đổi cách hiểu của khối lượng và đơn giá. Tiếp tục?')) setUnit(event.target.value)
+      }}><option value="gram">Gram</option><option value="chi">Chỉ</option><option value="luong">Lượng</option></select></label>
+      <label>Khối lượng ({units[unit]})<input key={'quantity-' + unit} name="quantity" type="number" min="0.000001" step="0.000001" required defaultValue={unit === 'gram' ? editing?.quantity_gram : undefined} /></label>
+      <label>Đơn giá (₫/{units[unit]})<input key={'price-' + unit} name="unit_price" type="number" min="0.000001" step="0.000001" required defaultValue={unit === 'gram' ? editing?.unit_price : undefined} /></label>
+      <label>Phí (₫)<input name="fee" type="number" min="0" step="0.01" required defaultValue={editing?.fee ?? '0'} /></label>
+      <div className="actions"><button disabled={busy || !products.length}>{editing ? 'Lưu thay đổi' : 'Lưu giao dịch'}</button>
+        {editing && <button type="button" className="secondary" onClick={onCancel} disabled={busy}>Hủy</button>}</div>
+    </form>
+  )
+}
+
+const pageSize = 25
+const defaultFilters = { product_id: '', type: '', date_from: '', date_to: '' }
+
+function Dashboard({ token, onEnd, showTrades }: { token: string; onEnd: (expired?: boolean) => void; showTrades: boolean }) {
+  const [user, setUser] = useState<User>()
+  const [products, setProducts] = useState<Product[]>([])
+  const [portfolio, setPortfolio] = useState<Portfolio>()
+  const [trades, setTrades] = useState<Trade[]>([])
+  const [editing, setEditing] = useState<Trade | null>(null)
+  const [formRevision, setFormRevision] = useState(0)
+  const [filters, setFilters] = useState(defaultFilters)
+  const [offset, setOffset] = useState(0)
+  const [revision, setRevision] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [notice, setNotice] = useState('')
+  const productName = (id: string) => products.find(product => product.id === id)?.name ?? 'Sản phẩm vàng'
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const query = new URLSearchParams({ limit: String(pageSize), offset: String(offset) })
+    Object.entries(filters).forEach(([key, value]) => { if (value) query.set(key, value) })
+    setLoading(true)
+    setLoadError('')
+    const options = { token, signal: controller.signal }
+    void Promise.all([
+      api<User>('/auth/me', options), api<Product[]>('/market/products', options),
+      api<Portfolio>('/portfolio', options), api<Trade[]>('/transactions?' + query, options),
+    ]).then(([nextUser, nextProducts, nextPortfolio, nextTrades]) => {
+      if (controller.signal.aborted) return
+      setUser(nextUser)
+      setProducts(nextProducts)
+      setPortfolio(nextPortfolio)
+      setTrades(nextTrades)
+    }).catch(error => {
+      if (controller.signal.aborted) return
+      if (error instanceof ApiError && error.status === 401) onEnd(true)
+      else setLoadError(errorMessage(error))
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [token, filters, offset, revision, onEnd])
+
+  async function changeTrade(method: 'POST' | 'PUT' | 'DELETE', body?: object, id?: number) {
+    setBusy(true)
+    setActionError('')
+    setNotice('')
+    try {
+      await api(id === undefined ? '/transactions' : '/transactions/' + id, { token, method, body })
+      setEditing(null)
+      setFormRevision(value => value + 1)
+      setOffset(0)
+      setRevision(value => value + 1)
+      setNotice(method === 'DELETE' ? 'Đã xóa giao dịch.' : 'Đã lưu giao dịch.')
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onEnd(true)
+      else setActionError(errorMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <>
+    <header className="workspace-title">
+      <div><h1>{showTrades ? 'Giao dịch' : 'Tài sản của tôi'}</h1>{user && <p>{user.full_name}</p>}</div>
+      <button type="button" className="secondary" onClick={() => {
+        void api('/auth/logout', { method: 'POST', token }).catch(() => undefined)
+        onEnd()
+      }}>Đăng xuất</button>
+    </header>
+    {loadError && <div className="notice" role="alert">{loadError} <button className="secondary" onClick={() => setRevision(value => value + 1)}>Thử lại</button></div>}
+    {loading && <p role="status">Đang tải dữ liệu…</p>}
+    {!showTrades && portfolio && <section className="card" aria-label="Danh mục tài sản">
+      <div className="metrics">
+        <div><span>Giá vốn còn lại</span><strong>{money(portfolio.cost)}</strong></div>
+        <div><span>Lãi/lỗ đã thực hiện</span><strong>{money(portfolio.realized_pl)}</strong></div>
+        <div><span>Giá trị thị trường</span><strong>{money(portfolio.market_value)}</strong></div>
+        <div><span>Lãi/lỗ chưa thực hiện</span><strong>{money(portfolio.unrealized_pl)}</strong></div>
+        <div><span>Tổng lãi/lỗ</span><strong>{money(portfolio.total_pl)}</strong></div>
+      </div>
+      {portfolio.holdings.length > 0 && <p>Định giá theo giá SJC mua vào tại khu vực của sản phẩm.</p>}
+      {portfolio.holdings.length > 0 && <PortfolioAllocation holdings={portfolio.holdings} products={products} />}
+      {portfolio.holdings.length ? <ul className="holdings">
+        {portfolio.holdings.map(holding => <li key={holding.product_id}>
+          <span>{productName(holding.product_id)}</span><span>{quantityFormat.format(holding.quantity_gram)} gram</span>
+          <span>{money(holding.average_cost_per_gram)}/gram giá vốn</span>
+          <span>{holding.market_status === 'stale' ? 'Báo giá đã cũ' : money(holding.market_value)}</span>
+          {holding.quote_observed_at && <span>Giá lúc {quoteTimeFormat.format(new Date(holding.quote_observed_at))}</span>}
+        </li>)}
+      </ul> : <p>Chưa có vàng đang nắm giữ.</p>}
+    </section>}
+    {!showTrades && user && <ForecastImpact token={token} revision={revision} />}
+    {showTrades && user && <section className="card" id="trade-form">
+      <h2>{editing ? 'Sửa giao dịch' : 'Thêm giao dịch'}</h2>
+      {!products.length && <p>Danh mục sản phẩm đang trống.</p>}
+      <TradeForm key={editing?.id ?? 'new-' + formRevision} products={products} editing={editing} busy={busy}
+        onCancel={() => { setEditing(null); setActionError('') }}
+        onSave={body => void changeTrade(editing ? 'PUT' : 'POST', body, editing?.id)} />
+      {actionError && <p className="error" role="alert">{actionError}</p>}
+      {notice && <p role="status">{notice}</p>}
+    </section>}
+    {showTrades && user && <section className="card">
+      <h2>Lịch sử giao dịch</h2>
+      <form className="filters" onSubmit={event => {
+        event.preventDefault()
+        const data = new FormData(event.currentTarget)
+        setOffset(0)
+        setFilters({
+          product_id: String(data.get('product_id') ?? ''), type: String(data.get('type') ?? ''),
+          date_from: String(data.get('date_from') ?? ''), date_to: String(data.get('date_to') ?? ''),
+        })
+      }}>
+        <label>Sản phẩm<select name="product_id"><option value="">Tất cả</option>{products.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+        <label>Loại<select name="type"><option value="">Tất cả</option><option value="BUY">Mua</option><option value="SELL">Bán</option></select></label>
+        <label>Từ ngày<input name="date_from" type="date" /></label>
+        <label>Đến ngày<input name="date_to" type="date" /></label>
+        <button type="submit" className="secondary">Lọc</button>
+      </form>
+      {!trades.length && !loading ? <p>Chưa có giao dịch trong danh sách.</p> : <div className="table-scroll">
+        <table><thead><tr><th>Ngày</th><th>Sản phẩm</th><th>Loại</th><th>Khối lượng</th><th>Đơn giá/gram</th><th>Phí</th><th>Thao tác</th></tr></thead>
+          <tbody>{trades.map(trade => <tr key={trade.id}>
+            <td>{formatDate(trade.transaction_date)}</td><td>{productName(trade.product_id)}</td>
+            <td>{trade.type === 'BUY' ? 'Mua' : 'Bán'}</td>
+            <td>{quantityFormat.format(trade.quantity_gram)} g</td><td>{money(trade.unit_price)}</td><td>{money(trade.fee)}</td>
+            <td className="actions">
+              <button type="button" className="secondary" disabled={busy} onClick={() => {
+                setEditing(trade)
+                setActionError('')
+                document.getElementById('trade-form')?.scrollIntoView({ block: 'start' })
+              }}>Sửa</button>
+              <button type="button" className="secondary" disabled={busy} onClick={() => {
+                if (window.confirm('Xóa giao dịch này?')) void changeTrade('DELETE', undefined, trade.id)
+              }}>Xóa</button>
+            </td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+      {(offset > 0 || trades.length === pageSize) && <div className="actions pagination">
+        <button type="button" className="secondary" disabled={offset === 0 || loading} onClick={() => setOffset(offset - pageSize)}>Trang trước</button>
+        <button type="button" className="secondary" disabled={trades.length < pageSize || loading} onClick={() => setOffset(offset + pageSize)}>Trang sau</button>
+      </div>}
+    </section>}
+  </>
+}
+
+function App() {
+  const [session, setSession] = useState({ token: '', expired: false })
+  const [page, setPage] = useState<'overview' | 'account' | 'trades' | 'market' | 'forecast' | 'evaluation'>('overview')
+  const signingIn = page === 'account' && !session.token
+  const end = useCallback((expired = false) => {
+    setSession({ token: '', expired })
+    setPage('account')
+  }, [])
+  return <>
+    {signingIn ? <header className="account-top">
+      <span className="account-brand"><span aria-hidden="true">◆</span> GoldWise</span>
+      <button type="button" className="account-link" onClick={() => setPage('overview')}>Về Tổng quan</button>
+    </header> : <header className="brand"><div>
+      <span><span aria-hidden="true">◆</span> GoldWise</span>
+      <nav aria-label="Điều hướng chính">
+        <button type="button" aria-pressed={page === 'overview'} onClick={() => setPage('overview')}>Tổng quan</button>
+        <button type="button" aria-pressed={page === 'market'} onClick={() => setPage('market')}>Thị trường</button>
+        <button type="button" aria-pressed={page === 'forecast'} onClick={() => setPage('forecast')}>Dự báo</button>
+        <button type="button" aria-pressed={page === 'evaluation'} onClick={() => setPage('evaluation')}>Đánh giá</button>
+        <button type="button" aria-pressed={page === 'account'} onClick={() => setPage('account')}>
+          {session.token ? 'Tài sản' : 'Tài khoản'}
+        </button>
+        {session.token && <button type="button" aria-pressed={page === 'trades'} onClick={() => setPage('trades')}>Giao dịch</button>}
+      </nav>
+    </div></header>}
+    <main className={signingIn ? 'account-main' : undefined}>
+      {session.expired && <p className="notice" role="status">Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.</p>}
+      {page === 'overview' && <Overview signedIn={Boolean(session.token)} onMarket={() => setPage('market')}
+        onForecast={() => setPage('forecast')} onAccount={() => setPage('account')} />}
+      {page === 'market' && <Market />}
+      {page === 'forecast' && <ForecastPage />}
+      {page === 'evaluation' && <EvaluationPage />}
+      {(page === 'account' || page === 'trades') && (session.token ? <Dashboard token={session.token} onEnd={end} showTrades={page === 'trades'} />
+        : <AccountForm onLogin={token => setSession({ token, expired: false })} />)}
+    </main>
+  </>
+}
+
+createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>)
