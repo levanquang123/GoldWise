@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { api, errorMessage, type Product } from './api'
 import { statusLabels, type ForecastRecord } from './Forecast'
 import { MarketQuotes, type MarketSnapshot } from './Market'
@@ -21,8 +21,8 @@ async function loadMarket(signal: AbortSignal) {
   return { product, snapshot, history }
 }
 
-export function Overview({ signedIn, onMarket, onForecast, onAccount }: {
-  signedIn: boolean; onMarket: () => void; onForecast: () => void; onAccount: () => void
+export function Overview({ accountPanel, onMarket, onForecast, onAccount }: {
+  accountPanel?: (revision: number) => ReactNode; onMarket: () => void; onForecast: () => void; onAccount: () => void
 }) {
   const [revision, setRevision] = useState(0)
   const [market, setMarket] = useState<PromiseSettledResult<Awaited<ReturnType<typeof loadMarket>>>>()
@@ -52,6 +52,7 @@ export function Overview({ signedIn, onMarket, onForecast, onAccount }: {
         setRevision(value => value + 1)
       }}>Làm mới</button>
     </header>
+    {accountPanel?.(revision)}
     <section aria-labelledby="overview-market">
       <div className="workspace-title overview-section-title">
         <h2 id="overview-market">Thị trường vàng</h2>
@@ -85,11 +86,11 @@ export function Overview({ signedIn, onMarket, onForecast, onAccount }: {
         </>}
         <button type="button" className="secondary" onClick={onForecast}>Xem dự báo</button>
       </section>
-      <section className="card">
+      {!accountPanel && <section className="card">
         <h2>Tài sản của tôi</h2>
-        <p>{signedIn ? 'Xem số vàng đang nắm giữ, giá vốn và lãi/lỗ.' : 'Đăng nhập để theo dõi giao dịch và tài sản vàng cá nhân.'}</p>
-        <button type="button" onClick={onAccount}>{signedIn ? 'Xem tài sản' : 'Đăng nhập'}</button>
-      </section>
+        <p>Đăng nhập để theo dõi giao dịch và tài sản vàng cá nhân.</p>
+        <button type="button" onClick={onAccount}>Đăng nhập</button>
+      </section>}
     </div>
   </>
 }

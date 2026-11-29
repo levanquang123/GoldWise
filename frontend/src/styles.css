@@ -47,6 +47,14 @@ button.account-link { background: transparent; color: #152035; padding: .4rem; f
 .holdings { list-style: none; padding: 0; margin: .75rem 0 0; }
 .holdings li { display: flex; flex-wrap: wrap; column-gap: 1rem; padding: .55rem 0; border-top: 1px solid #e2e8f0; }
 .trade-form, .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .8rem; align-items: end; }
+.quick-portfolio > header { flex-wrap: wrap; margin-bottom: 1rem; }
+.quick-portfolio h2 { margin: 0; }
+.quick-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
+.quick-actions { margin-top: .9rem; }
+.quick-trade { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #d9dee7; }
+.quick-trade h3 { margin: 0 0 .85rem; }
+.trade-submit { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .6rem; grid-column: 1 / -1; padding: .8rem; background: #f7f8fb; border-radius: .5rem; }
+.trade-total { display: flex; flex-wrap: wrap; gap: .45rem; }
 label { display: grid; gap: .3rem; font-weight: 550; }
 input, select { min-width: 0; width: 100%; padding: .55rem .6rem; border: 1px solid #b9c4d3; border-radius: .4rem; color: inherit; background: #fff; font: inherit; }
 button { padding: .55rem .8rem; border: 1px solid transparent; border-radius: .4rem; background: #152035; color: #fff; font: inherit; cursor: pointer; }

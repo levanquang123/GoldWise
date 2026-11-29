@@ -1,6 +1,6 @@
 import { StrictMode, useCallback, useEffect, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { api, ApiError, errorMessage, type DecimalValue, type Portfolio, type Product, type Trade, type User } from './api'
+import { api, ApiError, errorMessage, type DecimalValue, type Portfolio, type Product, type Trade, type TradeType, type User } from './api'
 import { Market } from './Market'
 import { EvaluationPage, ForecastImpact, ForecastPage } from './Forecast'
 import { Overview } from './Overview'
@@ -102,12 +102,18 @@ function AccountForm({ onLogin }: { onLogin: () => void }) {
   )
 }
 
-function TradeForm({ products, editing, busy, onSave, onCancel }: {
-  products: Product[]; editing: Trade | null; busy: boolean
-  onSave: (body: object) => void; onCancel: () => void
+function TradeForm({ products, editing, busy, initialTrade, onSave, onCancel }: {
+  products: Product[]; editing: Trade | null; busy: boolean; initialTrade?: TradeType
+  onSave: (body: object) => void; onCancel?: () => void
 }) {
-  const [unit, setUnit] = useState('gram')
+  const [unit, setUnit] = useState(initialTrade ? 'chi' : 'gram')
+  const [kind, setKind] = useState(editing?.type ?? initialTrade ?? 'BUY')
+  const [quantity, setQuantity] = useState<string>(editing?.quantity_gram ?? '')
+  const [price, setPrice] = useState<string>(editing?.unit_price ?? '')
+  const [fee, setFee] = useState<string>(editing?.fee ?? '0')
   const units: Record<string, string> = { gram: 'gram', chi: 'chỉ', luong: 'lượng' }
+  const total = Number(quantity) * Number(price) + (kind === 'BUY' ? 1 : -1) * Number(fee)
+  const hasTotal = Number(quantity) > 0 && Number(price) > 0 && fee !== '' && Number(fee) >= 0 && Number.isFinite(total)
   return (
     <form className="trade-form" onSubmit={(event) => {
       event.preventDefault()
@@ -116,22 +122,115 @@ function TradeForm({ products, editing, busy, onSave, onCancel }: {
       <label>Sản phẩm<select name="product_id" required defaultValue={editing?.product_id ?? products[0]?.id}>
         {products.map(product => <option key={product.id} value={product.id}>{product.name} · {product.region}</option>)}
       </select></label>
-      <label>Loại<select name="type" defaultValue={editing?.type ?? 'BUY'}><option value="BUY">Mua</option><option value="SELL">Bán</option></select></label>
+      <label>Loại<select name="type" value={kind} onChange={event => setKind(event.target.value === 'SELL' ? 'SELL' : 'BUY')}><option value="BUY">Mua</option><option value="SELL">Bán</option></select></label>
       <label>Ngày giao dịch<input name="transaction_date" type="date" max={today()} defaultValue={editing?.transaction_date ?? today()} required /></label>
       <label>Đơn vị<select name="unit" value={unit} onChange={event => {
-        if (!editing || window.confirm('Đổi đơn vị sẽ đổi cách hiểu của khối lượng và đơn giá. Tiếp tục?')) setUnit(event.target.value)
+        if ((quantity || price) && !window.confirm('Đổi đơn vị sẽ xóa khối lượng và đơn giá đang nhập. Tiếp tục?')) return
+        setUnit(event.target.value)
+        setQuantity('')
+        setPrice('')
       }}><option value="gram">Gram</option><option value="chi">Chỉ</option><option value="luong">Lượng</option></select></label>
-      <label>Khối lượng ({units[unit]})<input key={'quantity-' + unit} name="quantity" type="number" min="0.000001" step="0.000001" required defaultValue={unit === 'gram' ? editing?.quantity_gram : undefined} /></label>
-      <label>Đơn giá (₫/{units[unit]})<input key={'price-' + unit} name="unit_price" type="number" min="0.000001" step="0.000001" required defaultValue={unit === 'gram' ? editing?.unit_price : undefined} /></label>
-      <label>Phí (₫)<input name="fee" type="number" min="0" step="0.01" required defaultValue={editing?.fee ?? '0'} /></label>
-      <div className="actions"><button disabled={busy || !products.length}>{editing ? 'Lưu thay đổi' : 'Lưu giao dịch'}</button>
-        {editing && <button type="button" className="secondary" onClick={onCancel} disabled={busy}>Hủy</button>}</div>
+      <label>Khối lượng ({units[unit]})<input name="quantity" type="number" min="0.000001" step="0.000001" required value={quantity} onChange={event => setQuantity(event.target.value)} /></label>
+      <label>Đơn giá (₫/{units[unit]})<input name="unit_price" type="number" min="0.000001" step="0.000001" required value={price} onChange={event => setPrice(event.target.value)} /></label>
+      <label>Phí (₫)<input name="fee" type="number" min="0" step="0.01" required value={fee} onChange={event => setFee(event.target.value)} /></label>
+      <div className="trade-submit">
+        <output className="trade-total">{kind === 'BUY' ? 'Ước tính tiền trả' : 'Ước tính tiền thu'} <strong>{hasTotal ? moneyFormat.format(total) + ' ₫' : '—'}</strong></output>
+        <div className="actions"><button disabled={busy || !products.length}>{busy ? 'Đang lưu…' : editing ? 'Lưu thay đổi' : 'Lưu giao dịch'}</button>
+          {onCancel && <button type="button" className="secondary" onClick={onCancel} disabled={busy}>Hủy</button>}</div>
+      </div>
     </form>
   )
 }
 
 const pageSize = 25
 const defaultFilters = { product_id: '', type: '', date_from: '', date_to: '' }
+
+function QuickPortfolio({ overviewRevision, onAccount, onExpired }: {
+  overviewRevision: number; onAccount: () => void; onExpired: () => void
+}) {
+  const [summary, setSummary] = useState<{ user: User; products: Product[]; portfolio: Portfolio }>()
+  const [draft, setDraft] = useState<TradeType>()
+  const [revision, setRevision] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [saveError, setSaveError] = useState('')
+  const [saved, setSaved] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const options = { session: true, signal: controller.signal }
+    setLoading(true)
+    setLoadError('')
+    void Promise.all([
+      api<User>('/auth/me', options),
+      api<Product[]>('/market/products', { signal: controller.signal }),
+      api<Portfolio>('/portfolio', options),
+    ]).then(([user, products, portfolio]) => {
+      if (!controller.signal.aborted) setSummary({ user, products, portfolio })
+    }).catch(error => {
+      if (controller.signal.aborted) return
+      if (error instanceof ApiError && error.status === 401) onExpired()
+      else setLoadError(errorMessage(error))
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [onExpired, overviewRevision, revision])
+
+  function refresh() {
+    setLoading(true)
+    setLoadError('')
+    setRevision(value => value + 1)
+  }
+
+  async function save(body: object) {
+    if (!summary || busy) return
+    setBusy(true)
+    setSaveError('')
+    try {
+      await api('/transactions', { session: true, accountId: summary.user.id, method: 'POST', body })
+      setDraft(undefined)
+      setSaved(true)
+      refresh()
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onExpired()
+      else setSaveError(errorMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const portfolio = summary?.portfolio
+  const quantity = portfolio?.holdings.reduce((total, holding) => total + Number(holding.quantity_gram), 0)
+  return <section className="card quick-portfolio" aria-labelledby="quick-portfolio-title">
+    <header className="workspace-title">
+      <h2 id="quick-portfolio-title">Tài sản của tôi</h2>
+      <button type="button" className="secondary" disabled={busy} onClick={onAccount}>Xem chi tiết</button>
+    </header>
+    {saved && <p role="status">Đã lưu giao dịch.</p>}
+    {loading && <p role="status">Đang tải tài sản…</p>}
+    {loadError && <p className="notice" role="alert">{loadError} <button type="button" className="secondary" onClick={refresh}>Thử lại</button></p>}
+    {!loading && !loadError && portfolio && <>
+      <div className="metrics quick-metrics">
+        <div><span>Đang nắm giữ</span><strong>{quantityFormat.format(quantity ?? 0)} gram</strong></div>
+        <div><span>Giá vốn còn lại</span><strong>{money(portfolio.cost)}</strong></div>
+        <div><span>Giá trị thị trường</span><strong>{money(portfolio.market_value)}</strong></div>
+        <div><span>Tổng lãi/lỗ</span><strong>{money(portfolio.total_pl)}</strong></div>
+      </div>
+      {portfolio.holdings.length === 0 && <p>Chưa có vàng đang nắm giữ.</p>}
+      {portfolio.holdings.length > 0 && portfolio.market_value === null && <p>Chờ báo giá mua vào đủ mới để định giá.</p>}
+    </>}
+    {!draft && <div className="actions quick-actions">
+      <button type="button" disabled={loading || !summary?.products.length} onClick={() => { setSaved(false); setDraft('BUY') }}>Ghi mua</button>
+      <button type="button" className="secondary" disabled={loading || !summary?.products.length} onClick={() => { setSaved(false); setDraft('SELL') }}>Ghi bán</button>
+    </div>}
+    {draft && summary && <section className="quick-trade" aria-labelledby="quick-trade-title">
+      <h3 id="quick-trade-title">Ghi giao dịch</h3>
+      <TradeForm editing={null} products={summary.products} initialTrade={draft} busy={busy}
+        onSave={body => void save(body)} onCancel={() => { setDraft(undefined); setSaveError('') }} />
+      {saveError && <p role="alert" className="error">{saveError}</p>}
+    </section>}
+  </section>
+}
 
 function Dashboard({ onEnd, showTrades }: { onEnd: (expired?: boolean) => void; showTrades: boolean }) {
   const [user, setUser] = useState<User>()
@@ -240,7 +339,7 @@ function Dashboard({ onEnd, showTrades }: { onEnd: (expired?: boolean) => void; 
       <h2>{editing ? 'Sửa giao dịch' : 'Thêm giao dịch'}</h2>
       {!products.length && <p>Danh mục sản phẩm đang trống.</p>}
       <TradeForm key={editing?.id ?? 'new-' + formRevision} products={products} editing={editing} busy={busy}
-        onCancel={() => { setEditing(null); setActionError('') }}
+        onCancel={editing ? () => { setEditing(null); setActionError('') } : undefined}
         onSave={body => void changeTrade(editing ? 'PUT' : 'POST', body, editing?.id)} />
       {actionError && <p className="error" role="alert">{actionError}</p>}
       {notice && <p role="status">{notice}</p>}
@@ -312,6 +411,11 @@ function App() {
     setSession(expired ? 'expired' : 'signed-out')
     if (!expired) setPage('account')
   }, [])
+  const openAccount = useCallback(() => setPage('account'), [])
+  const overviewExpired = useCallback(() => {
+    end(true)
+    openAccount()
+  }, [end, openAccount])
   return <>
     {signingIn ? <header className="account-top">
       <span className="account-brand"><span aria-hidden="true">◆</span> GoldWise</span>
@@ -331,8 +435,10 @@ function App() {
     </div></header>}
     <main className={signingIn ? 'account-main' : undefined}>
       {session === 'expired' && privatePage && <p className="notice" role="status">Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.</p>}
-      {page === 'overview' && <Overview signedIn={signedIn} onMarket={() => setPage('market')}
-        onForecast={() => setPage('forecast')} onAccount={() => setPage('account')} />}
+      {page === 'overview' && <Overview accountPanel={signedIn ? revision => (
+        <QuickPortfolio overviewRevision={revision} onAccount={openAccount} onExpired={overviewExpired} />
+      ) : undefined}
+        onMarket={() => setPage('market')} onForecast={() => setPage('forecast')} onAccount={openAccount} />}
       {page === 'market' && <Market />}
       {page === 'forecast' && <ForecastPage />}
       {page === 'evaluation' && <EvaluationPage />}
