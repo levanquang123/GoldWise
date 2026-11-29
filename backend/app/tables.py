@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, Column, Date, DateTime, FetchedValue, Identity, Integer, MetaData, Numeric, Table, Text, Uuid
+from sqlalchemy import BigInteger, Column, Date, DateTime, FetchedValue, Identity, Integer, LargeBinary, MetaData, Numeric, Table, Text, Uuid
 from sqlalchemy.dialects.postgresql import JSONB
 
 metadata = MetaData(schema="goldwise")
@@ -9,6 +9,12 @@ users = Table(
     Column("full_name", Text),
     Column("password_hash", Text),
     Column("created_at", DateTime(timezone=True)),
+)
+auth_sessions = Table(
+    "auth_sessions", metadata,
+    Column("token_hash", LargeBinary, primary_key=True),
+    Column("user_id", Uuid),
+    Column("expires_at", DateTime(timezone=True)),
 )
 products = Table(
     "gold_products", metadata,

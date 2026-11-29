@@ -4,8 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 
-from backend.app.auth import router as auth_router
-from backend.app.config import get_setting
+from backend.app.auth import frontend_origin, router as auth_router
 from backend.app.database import DatabaseConfigError
 from backend.app.evaluation import router as evaluation_router
 from backend.app.forecasts import router as forecasts_router
@@ -13,13 +12,13 @@ from backend.app.market import router as market_router
 from backend.app.transactions import router as transactions_router
 
 app = FastAPI(title="GoldWise API", version="0.1.0")
-origin = get_setting("FRONTEND_ORIGIN") or "http://127.0.0.1:5173"
-if origin == "*":
+if frontend_origin == "*":
     raise ValueError("FRONTEND_ORIGIN must specify an explicit origin.")
 
 app.add_middleware(
-    CORSMiddleware, allow_origins=[origin], allow_methods=["GET", "POST", "PUT", "DELETE"],
-    allow_headers=["Authorization", "Content-Type"],
+    CORSMiddleware, allow_origins=[frontend_origin], allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "X-GoldWise-Account"],
 )
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(transactions_router, prefix="/api/v1")

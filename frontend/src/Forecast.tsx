@@ -193,7 +193,7 @@ const impactMessages: Record<Exclude<Impact['status'], 'ready'>, string> = {
   stale_quote: 'Báo giá mua vào đã cũ. Tạm dừng ước tính.',
 }
 
-export function ForecastImpact({ token, revision }: { token: string; revision: number }) {
+export function ForecastImpact({ revision }: { revision: number }) {
   const [impact, setImpact] = useState<Impact>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -201,11 +201,11 @@ export function ForecastImpact({ token, revision }: { token: string; revision: n
     const { signal } = controller
     setImpact(undefined)
     setError('')
-    void api<Impact>('/portfolio/forecast-impact', { token, signal })
+    void api<Impact>('/portfolio/forecast-impact', { session: true, signal })
       .then(value => { if (!signal.aborted) setImpact(value) })
       .catch(error => { if (!signal.aborted) setError(errorMessage(error)) })
     return () => controller.abort()
-  }, [token, revision])
+  }, [revision])
   return <section className="card">
     <h2>Tác động dự báo đến tài sản</h2>
     {error ? <p className="error" role="alert">{error}</p> : !impact ? <p role="status">Đang tải ước tính…</p>

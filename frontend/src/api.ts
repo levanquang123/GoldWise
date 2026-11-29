@@ -25,15 +25,16 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(
-  path: string, options: { token?: string; method?: string; body?: object; signal?: AbortSignal } = {},
+  path: string, options: { session?: boolean; accountId?: string; method?: string; body?: object; signal?: AbortSignal } = {},
 ): Promise<T> {
   const headers = new Headers()
-  if (options.token) headers.set('Authorization', 'Bearer ' + options.token)
+  if (options.accountId) headers.set('X-GoldWise-Account', options.accountId)
   if (options.body) headers.set('Content-Type', 'application/json')
   const response = await fetch(apiUrl(path), {
     method: options.method,
     body: options.body ? JSON.stringify(options.body) : undefined,
     signal: options.signal,
+    credentials: options.session ? 'include' : 'omit',
     headers,
     cache: 'no-store',
   })

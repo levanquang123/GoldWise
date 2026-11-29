@@ -18,7 +18,7 @@ function today() {
   return [parts.year, parts.month, parts.day].join('-')
 }
 
-function AccountForm({ onLogin }: { onLogin: (token: string) => void }) {
+function AccountForm({ onLogin }: { onLogin: () => void }) {
   const [registering, setRegistering] = useState(false)
   const [email, setEmail] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -48,8 +48,8 @@ function AccountForm({ onLogin }: { onLogin: (token: string) => void }) {
         setShowPassword(false)
         setNotice('Đã tạo tài khoản. Bạn có thể đăng nhập.')
       } else {
-        const result = await api<{ access_token: string }>('/auth/login', { method: 'POST', body: credentials })
-        onLogin(result.access_token)
+        await api('/auth/session', { method: 'POST', body: credentials, session: true })
+        onLogin()
       }
     } catch (error) {
       setError(errorMessage(error))
@@ -133,7 +133,7 @@ function TradeForm({ products, editing, busy, onSave, onCancel }: {
 const pageSize = 25
 const defaultFilters = { product_id: '', type: '', date_from: '', date_to: '' }
 
-function Dashboard({ token, onEnd, showTrades }: { token: string; onEnd: (expired?: boolean) => void; showTrades: boolean }) {
+function Dashboard({ onEnd, showTrades }: { onEnd: (expired?: boolean) => void; showTrades: boolean }) {
   const [user, setUser] = useState<User>()
   const [products, setProducts] = useState<Product[]>([])
   const [portfolio, setPortfolio] = useState<Portfolio>()
@@ -145,6 +145,8 @@ function Dashboard({ token, onEnd, showTrades }: { token: string; onEnd: (expire
   const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
   const [loadError, setLoadError] = useState('')
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
@@ -156,7 +158,7 @@ function Dashboard({ token, onEnd, showTrades }: { token: string; onEnd: (expire
     Object.entries(filters).forEach(([key, value]) => { if (value) query.set(key, value) })
     setLoading(true)
     setLoadError('')
-    const options = { token, signal: controller.signal }
+    const options = { session: true, signal: controller.signal }
     void Promise.all([
       api<User>('/auth/me', options), api<Product[]>('/market/products', options),
       api<Portfolio>('/portfolio', options), api<Trade[]>('/transactions?' + query, options),
@@ -172,14 +174,15 @@ function Dashboard({ token, onEnd, showTrades }: { token: string; onEnd: (expire
       else setLoadError(errorMessage(error))
     }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [token, filters, offset, revision, onEnd])
+  }, [filters, offset, revision, onEnd])
 
   async function changeTrade(method: 'POST' | 'PUT' | 'DELETE', body?: object, id?: number) {
+    if (!user) return
     setBusy(true)
     setActionError('')
     setNotice('')
     try {
-      await api(id === undefined ? '/transactions' : '/transactions/' + id, { token, method, body })
+      await api(id === undefined ? '/transactions' : '/transactions/' + id, { session: true, accountId: user.id, method, body })
       setEditing(null)
       setFormRevision(value => value + 1)
       setOffset(0)
@@ -193,14 +196,24 @@ function Dashboard({ token, onEnd, showTrades }: { token: string; onEnd: (expire
     }
   }
 
+  async function logout() {
+    setLoggingOut(true)
+    setLogoutError('')
+    try {
+      await api('/auth/logout', { method: 'POST', session: true })
+      onEnd()
+    } catch (error) {
+      setLogoutError(errorMessage(error))
+      setLoggingOut(false)
+    }
+  }
+
   return <>
     <header className="workspace-title">
       <div><h1>{showTrades ? 'Giao dịch' : 'Tài sản của tôi'}</h1>{user && <p>{user.full_name}</p>}</div>
-      <button type="button" className="secondary" onClick={() => {
-        void api('/auth/logout', { method: 'POST', token }).catch(() => undefined)
-        onEnd()
-      }}>Đăng xuất</button>
+      <button type="button" className="secondary" disabled={loggingOut || busy} onClick={() => void logout()}>Đăng xuất</button>
     </header>
+    {logoutError && <p className="error" role="alert">Chưa đăng xuất được. {logoutError}</p>}
     {loadError && <div className="notice" role="alert">{loadError} <button className="secondary" onClick={() => setRevision(value => value + 1)}>Thử lại</button></div>}
     {loading && <p role="status">Đang tải dữ liệu…</p>}
     {!showTrades && portfolio && <section className="card" aria-label="Danh mục tài sản">
@@ -222,7 +235,7 @@ function Dashboard({ token, onEnd, showTrades }: { token: string; onEnd: (expire
         </li>)}
       </ul> : <p>Chưa có vàng đang nắm giữ.</p>}
     </section>}
-    {!showTrades && user && <ForecastImpact token={token} revision={revision} />}
+    {!showTrades && user && <ForecastImpact revision={revision} />}
     {showTrades && user && <section className="card" id="trade-form">
       <h2>{editing ? 'Sửa giao dịch' : 'Thêm giao dịch'}</h2>
       {!products.length && <p>Danh mục sản phẩm đang trống.</p>}
@@ -277,12 +290,27 @@ function Dashboard({ token, onEnd, showTrades }: { token: string; onEnd: (expire
 }
 
 function App() {
-  const [session, setSession] = useState({ token: '', expired: false })
+  const [session, setSession] = useState<'checking' | 'signed-in' | 'signed-out' | 'expired' | 'unavailable'>('checking')
+  const [sessionCheck, setSessionCheck] = useState(0)
   const [page, setPage] = useState<'overview' | 'account' | 'trades' | 'market' | 'forecast' | 'evaluation'>('overview')
-  const signingIn = page === 'account' && !session.token
+  const signedIn = session === 'signed-in'
+  const privatePage = page === 'account' || page === 'trades'
+  const signingIn = privatePage && !signedIn
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    void api<User>('/auth/me', { session: true, signal })
+      .then(() => { if (!signal.aborted) setSession('signed-in') })
+      .catch(error => {
+        if (!signal.aborted) setSession(error instanceof ApiError && error.status === 401 ? 'signed-out' : 'unavailable')
+      })
+    return () => controller.abort()
+  }, [sessionCheck])
+
   const end = useCallback((expired = false) => {
-    setSession({ token: '', expired })
-    setPage('account')
+    setSession(expired ? 'expired' : 'signed-out')
+    if (!expired) setPage('account')
   }, [])
   return <>
     {signingIn ? <header className="account-top">
@@ -296,20 +324,25 @@ function App() {
         <button type="button" aria-pressed={page === 'forecast'} onClick={() => setPage('forecast')}>Dự báo</button>
         <button type="button" aria-pressed={page === 'evaluation'} onClick={() => setPage('evaluation')}>Đánh giá</button>
         <button type="button" aria-pressed={page === 'account'} onClick={() => setPage('account')}>
-          {session.token ? 'Tài sản' : 'Tài khoản'}
+          {signedIn ? 'Tài sản' : 'Tài khoản'}
         </button>
-        {session.token && <button type="button" aria-pressed={page === 'trades'} onClick={() => setPage('trades')}>Giao dịch</button>}
+        {signedIn && <button type="button" aria-pressed={page === 'trades'} onClick={() => setPage('trades')}>Giao dịch</button>}
       </nav>
     </div></header>}
     <main className={signingIn ? 'account-main' : undefined}>
-      {session.expired && <p className="notice" role="status">Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.</p>}
-      {page === 'overview' && <Overview signedIn={Boolean(session.token)} onMarket={() => setPage('market')}
+      {session === 'expired' && privatePage && <p className="notice" role="status">Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.</p>}
+      {page === 'overview' && <Overview signedIn={signedIn} onMarket={() => setPage('market')}
         onForecast={() => setPage('forecast')} onAccount={() => setPage('account')} />}
       {page === 'market' && <Market />}
       {page === 'forecast' && <ForecastPage />}
       {page === 'evaluation' && <EvaluationPage />}
-      {(page === 'account' || page === 'trades') && (session.token ? <Dashboard token={session.token} onEnd={end} showTrades={page === 'trades'} />
-        : <AccountForm onLogin={token => setSession({ token, expired: false })} />)}
+      {privatePage && (signedIn ? <Dashboard onEnd={end} showTrades={page === 'trades'} />
+        : session === 'checking' ? <p role="status">Đang kiểm tra phiên đăng nhập…</p>
+        : session === 'unavailable' ? <section className="card">
+          <p role="alert">Chưa kiểm tra được phiên đăng nhập.</p>
+          <button type="button" onClick={() => { setSession('checking'); setSessionCheck(value => value + 1) }}>Thử lại</button>
+        </section>
+        : <AccountForm onLogin={() => setSession('signed-in')} />)}
     </main>
   </>
 }

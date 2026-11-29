@@ -20,12 +20,17 @@ Revision của giai đoạn này là `0002_sjc_catalog`. Nếu chuẩn bị mộ
 
 ## Hợp đồng giai đoạn 2
 
-- `POST /api/v1/auth/register` tạo tài khoản từ email, họ tên và mật khẩu. Backend băm mật khẩu bằng Argon2id. `POST /auth/login` trả Bearer JWT hạn 30 phút. `GET /auth/me` trả hồ sơ từ token. `POST /auth/logout` trả `204`. Frontend giữ JWT trong bộ nhớ và xóa khi đăng xuất hoặc tải lại trang. Token đã phát hết hạn theo thời gian.
+- `POST /api/v1/auth/register` tạo tài khoản từ email, họ tên và mật khẩu. Backend băm mật khẩu bằng Argon2id. `POST /auth/login` vẫn trả Bearer JWT hạn 30 phút cho khách API. JWT đã phát hết hạn theo thời gian.
+- Web dùng `POST /auth/session` để tạo phiên 7 ngày với cookie `HttpOnly`, `SameSite=Strict` và `Secure` qua HTTPS. Khi mở lại, web xác minh phiên bằng `GET /auth/me`. `POST /auth/logout` thu hồi phiên web trong Supabase và xóa cookie. Supabase lưu dấu băm của mã phiên. Yêu cầu ghi dùng cookie, kể cả đăng nhập và đăng xuất web, phải đến từ đúng `FRONTEND_ORIGIN`.
 - `GET /api/v1/market/products` trả danh mục sản phẩm. Revision `0002_sjc_catalog` thêm nhóm vàng miếng SJC 1L/10L/1KG ở TP. Hồ Chí Minh theo cột sản phẩm và chi nhánh của CSV lịch sử trong workspace.
-- `GET /api/v1/transactions` hỗ trợ lọc `product_id`, `type`, `date_from`, `date_to` và phân trang `limit`, `offset`. `POST /transactions`, `PUT /transactions/{id}` và `DELETE /transactions/{id}` lấy tài khoản từ JWT. ID không thuộc tài khoản trả `404`.
+- `GET /api/v1/transactions` hỗ trợ lọc `product_id`, `type`, `date_from`, `date_to` và phân trang `limit`, `offset`. `POST /transactions`, `PUT /transactions/{id}` và `DELETE /transactions/{id}` lấy tài khoản từ phiên đã xác minh hoặc JWT. Khi dùng cookie, web gửi thêm `X-GoldWise-Account` khớp ID đang hiển thị để tránh ghi nhầm nếu đã đổi tài khoản ở tab khác. Backend kiểm tra giá trị này với phiên đã xác minh. ID giao dịch ngoài tài khoản trả `404`.
 - Khi thêm hoặc sửa, gửi `quantity` và `unit_price` theo cùng `unit`. Các đơn vị là `gram`, `chi`, `luong`. Backend lưu khối lượng gram chính xác tới 6 chữ số thập phân và làm tròn đơn giá VND/gram tới 6 chữ số. Phí tính bằng VND với tối đa 2 chữ số thập phân. Ngày giao dịch theo giờ Việt Nam. API trả Decimal dạng chuỗi.
 - Mọi thao tác ghi giao dịch khóa theo tài khoản trong một transaction. Backend tính lại chuỗi theo ngày và ID, trả `409` và hoàn tác nếu một lần bán làm âm tồn. Giá vốn bình quân di động tính riêng theo sản phẩm. Phí mua vào giá vốn, phí bán trừ khỏi số tiền thu.
 - `GET /api/v1/portfolio` và `GET /api/v1/portfolio/holdings` trả kết quả theo tài khoản. Danh mục có vàng đang nắm giữ sẽ trả `null` cho giá trị thị trường, lãi/lỗ chưa thực hiện và tổng lãi/lỗ cho đến khi có báo giá mua vào đã kiểm chứng ở giai đoạn 3.
+
+### Triển khai phiên trình duyệt
+
+Sinh SQL bằng `.venv\Scripts\python.exe -X utf8 -m alembic -c backend\alembic.ini upgrade 0004_forecasts:0005_auth_sessions --sql` và review trước khi áp dụng. Thứ tự triển khai là áp dụng revision `0005_auth_sessions`, cập nhật FastAPI, rồi triển khai frontend. Production dùng HTTPS trên các tên miền cùng site `goldwise.levanquang.com` và `api.goldwise.levanquang.com`. Khi chạy local, mở cả frontend và API trên `127.0.0.1` để trình duyệt gửi cookie. Bản HTML frontend cũ vẫn có thể gọi endpoint Bearer trong thời gian triển khai.
 
 ## Kiểm thử tích hợp
 

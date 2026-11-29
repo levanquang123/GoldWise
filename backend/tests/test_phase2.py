@@ -2,15 +2,19 @@ import asyncio
 import secrets
 import unittest
 from decimal import Decimal
+from importlib import import_module
 from uuid import UUID, uuid4
 
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, func, insert, inspect, select, text, update
 from sqlalchemy.orm import Session
 
+from backend.app.auth import frontend_origin, secure_session, session_cookie
 from backend.app.database import create_database_engine, get_session
 from backend.app.main import app
-from backend.app.tables import products, transactions, users
+from backend.app.tables import auth_sessions, products, transactions, users
 
 
 class PhaseTwoIntegration(unittest.IsolatedAsyncioTestCase):
@@ -67,6 +71,80 @@ class PhaseTwoIntegration(unittest.IsolatedAsyncioTestCase):
             finally:
                 app.dependency_overrides.pop(get_session, None)
                 outer.rollback()
+
+    async def test_browser_session_survives_reopen_and_can_be_revoked(self):
+        with self.engine.connect() as connection, connection.begin() as outer:
+            if not inspect(connection).has_table("auth_sessions", schema="goldwise"):
+                migration = import_module("backend.migrations.versions.0005_auth_sessions")
+                with Operations.context(MigrationContext.configure(connection)):
+                    migration.upgrade()
+            self.assertTrue(connection.scalar(text("SELECT relrowsecurity FROM pg_class WHERE oid = 'goldwise.auth_sessions'::regclass")))
+            for role in ("anon", "authenticated", "service_role"):
+                self.assertFalse(connection.scalar(text(
+                    "SELECT has_table_privilege(:role, 'goldwise.auth_sessions', 'SELECT, INSERT, UPDATE, DELETE')"
+                ), {"role": role}))
+
+            def session_override():
+                with Session(connection, join_transaction_mode="create_savepoint") as session:
+                    yield session
+
+            app.dependency_overrides[get_session] = session_override
+            try:
+                await self.verify_browser_session(connection)
+            finally:
+                app.dependency_overrides.pop(get_session, None)
+                outer.rollback()
+
+    async def verify_browser_session(self, connection):
+        account_id, credentials = await self.account()
+        other_id, other_credentials = await self.account()
+        trusted = {"Origin": frontend_origin}
+        untrusted = {"Origin": "https://other.example.com"}
+        base = "https://api.goldwise.example/api/v1/"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=base) as browser:
+            preflight = await browser.options("transactions", headers={
+                **trusted, "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type,x-goldwise-account",
+            })
+            self.assertEqual(preflight.status_code, 200)
+            self.assertEqual(preflight.headers["Access-Control-Allow-Origin"], frontend_origin)
+            self.assertEqual((await browser.post("auth/session", headers=untrusted, json=credentials)).status_code, 403)
+            response = await browser.post("auth/session", headers=trusted, json=credentials)
+            self.assertEqual(response.status_code, 204)
+            self.assertEqual(response.content, b"")
+            cookie = response.headers["Set-Cookie"].lower()
+            self.assertIn("httponly", cookie)
+            self.assertIn("samesite=strict", cookie)
+            self.assertIn("max-age=604800", cookie)
+            self.assertEqual("; secure" in cookie, secure_session)
+            self.assertEqual(response.headers["Access-Control-Allow-Credentials"], "true")
+            token = browser.cookies[session_cookie]
+            self.assertNotEqual(connection.scalar(select(auth_sessions.c.token_hash)), token.encode())
+            goods = await self.product_id()
+            entry = self.trade(goods, "BUY", "1", "13000000")
+            self.assertEqual((await browser.post("transactions", headers=untrusted, json=entry)).status_code, 403)
+            self.assertEqual((await browser.post("transactions", headers=trusted, json=entry)).status_code, 401)
+            created = await browser.post("transactions", headers={**trusted, "X-GoldWise-Account": str(account_id)}, json=entry)
+            self.assertEqual(created.status_code, 201)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=base, cookies=browser.cookies) as reopened:
+            result = await reopened.get("auth/me")
+            self.assertEqual(result.json()["id"], str(account_id))
+            self.assertEqual(len((await reopened.get("transactions")).json()), 1)
+            self.assertEqual((await reopened.post("auth/logout", headers=untrusted)).status_code, 403)
+            self.assertEqual((await reopened.post("auth/logout", headers=trusted)).status_code, 204)
+            self.assertEqual((await reopened.get("auth/me", headers={"Cookie": f"{session_cookie}={token}"})).status_code, 401)
+            self.assertEqual((await reopened.post("auth/session", headers=trusted, json=other_credentials)).status_code, 204)
+            self.assertEqual((await reopened.get("transactions")).json(), [])
+            transaction_path = f"transactions/{created.json()['id']}"
+            self.assertEqual((await reopened.delete(
+                transaction_path, headers={**trusted, "X-GoldWise-Account": str(account_id)},
+            )).status_code, 401)
+            self.assertEqual((await reopened.delete(
+                transaction_path, headers={**trusted, "X-GoldWise-Account": str(other_id)},
+            )).status_code, 404)
+            connection.execute(update(auth_sessions).values(expires_at=func.now()))
+            self.assertEqual((await reopened.get("auth/me")).status_code, 401)
 
     async def verify_ledger(self, product):
         self.assertEqual((await self.client.get("transactions")).status_code, 401)
