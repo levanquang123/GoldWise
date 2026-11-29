@@ -28,6 +28,12 @@ Revision của giai đoạn này là `0002_sjc_catalog`. Nếu chuẩn bị mộ
 - Mọi thao tác ghi giao dịch khóa theo tài khoản trong một transaction. Backend tính lại chuỗi theo ngày và ID, trả `409` và hoàn tác nếu một lần bán làm âm tồn. Giá vốn bình quân di động tính riêng theo sản phẩm. Phí mua vào giá vốn, phí bán trừ khỏi số tiền thu.
 - `GET /api/v1/portfolio` và `GET /api/v1/portfolio/holdings` trả kết quả theo tài khoản. Danh mục có vàng đang nắm giữ sẽ trả `null` cho giá trị thị trường, lãi/lỗ chưa thực hiện và tổng lãi/lỗ cho đến khi có báo giá mua vào đã kiểm chứng ở giai đoạn 3.
 
+### Ghi giao dịch bằng câu
+
+Tại Tổng quan hoặc Giao dịch, chọn **Ghi bằng câu** rồi nhập một giao dịch mua hoặc bán. Ví dụ `Hôm qua mua 2 chỉ SJC, 12 triệu một chỉ, phí 50 nghìn.` GoldWise phân tích câu ngay trong trình duyệt và mở bản nháp chỉnh được. Câu thiếu ngày dùng ngày hiện tại theo giờ Việt Nam. Nếu dữ liệu chưa rõ, bản nháp yêu cầu điền lại trường tương ứng. Giá ghi rõ là tổng tiền được hiểu là tổng trước phí và chỉ quy ra đơn giá khi chia chính xác.
+
+Chỉ nút **Xác nhận lưu giao dịch** mới gọi API tạo giao dịch hiện có. Câu nhập ban đầu được xử lý trong trình duyệt. Chạy `node --test frontend\tests\tradeSentence.test.ts` bằng Node 24 để kiểm tra các mẫu câu và tình huống mơ hồ.
+
 ### Triển khai phiên trình duyệt
 
 Sinh SQL bằng `.venv\Scripts\python.exe -X utf8 -m alembic -c backend\alembic.ini upgrade 0004_forecasts:0005_auth_sessions --sql` và review trước khi áp dụng. Thứ tự triển khai là áp dụng revision `0005_auth_sessions`, cập nhật FastAPI, rồi triển khai frontend. Production dùng HTTPS trên các tên miền cùng site `goldwise.levanquang.com` và `api.goldwise.levanquang.com`. Khi chạy local, mở cả frontend và API trên `127.0.0.1` để trình duyệt gửi cookie. Bản HTML frontend cũ vẫn có thể gọi endpoint Bearer trong thời gian triển khai.
