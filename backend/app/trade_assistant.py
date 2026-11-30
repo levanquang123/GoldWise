@@ -1,6 +1,8 @@
 """Conversational extraction for a single completed gold transaction."""
 
+import asyncio
 import json
+from contextlib import suppress
 import re
 from datetime import date, datetime
 from http.client import HTTPException as HTTPClientError
@@ -12,6 +14,9 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Response
+from fastapi.responses import StreamingResponse
+from anyio import CancelScope
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from sqlalchemy import select, text
 
@@ -23,6 +28,7 @@ from backend.app.config import get_setting
 from backend.app.database import DBSession
 from backend.app.market import SJC_PRODUCT, VIETNAM
 from backend.app.tables import products
+from backend.app.reply_stream import ReplyCancelled, ReplyStream, active_reply, report
 from backend.app.trade_chat_amounts import confirmed_amounts, normalized
 from backend.app.transactions import Transaction, TransactionInput
 
@@ -273,6 +279,7 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
                 else:
                     ollama_tunnel.mark_inference()
                     logger.info("Ollama dialogue inference completed")
+                    report("lookup")
                     return ChatReply(reply=assistant_dialogue.answer(db, user_id, intent, today), ai_online=True)
                 finally:
                     OLLAMA_SLOT.release()
@@ -283,6 +290,7 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
                 accepted=False, ai_online=ollama_tunnel.online(access),
             )
         if request:
+            report("lookup")
             return ChatReply(reply=answer_query(db, user_id, request, today))
         if not local and not access:
             return ChatReply(reply=("Bạn có thể hỏi về tài sản, giá vốn, lịch sử và thống kê. "
@@ -333,6 +341,7 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
     for field, question in QUESTIONS:
         if getattr(result, field) is None:
             return ChatReply(reply=question)
+    report("validation")
     product_id = db.scalar(select(products.c.id).where(*(products.c[key] == value for key, value in SJC_PRODUCT.items())))
     if product_id is None:
         raise HTTPException(503, "Chưa có sản phẩm SJC TP.HCM để ghi giao dịch.")
@@ -345,3 +354,56 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
         return ChatReply(reply="Thông tin chưa hợp lệ. Bạn hãy kiểm tra lại ngày, khối lượng, đơn giá và phí.")
     return ChatReply(reply="Mình đã tạo bản nháp. Bạn xem lại trước khi xác nhận nhé.", draft=draft,
                      ai_online=True if access else None)
+
+
+@router.post("/stream")
+async def stream_reply(body: ChatInput, user_id: CurrentUser, db: DBSession) -> StreamingResponse:
+    async def events():
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
+
+        def emit(kind: str, data: dict) -> None:
+            loop.call_soon_threadsafe(queue.put_nowait, (kind, data))
+
+        control = ReplyStream(lambda phase: emit("progress", {"phase": phase}))
+
+        def generate():
+            token = active_reply.set(control)
+            try:
+                answer = chat(body, user_id, db, Response())
+                emit("reply", answer.model_dump(mode="json"))
+            except ReplyCancelled:
+                return
+            except HTTPException as error:
+                emit("error", {"status": error.status_code, "detail": error.detail})
+            except Exception:
+                logger.exception("GoldWise assistant stream failed")
+                emit("error", {"status": 500, "detail": "Trợ lý chưa phản hồi được. Hãy thử lại."})
+            finally:
+                active_reply.reset(token)
+
+        def frame(kind: str, data: dict) -> str:
+            return f"event: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+        task = asyncio.create_task(run_in_threadpool(generate))
+        try:
+            yield frame("progress", {"phase": "analysis"})
+            while True:
+                try:
+                    kind, data = await asyncio.wait_for(queue.get(), 5)
+                except TimeoutError:
+                    if task.done():
+                        yield frame("error", {"status": 503, "detail": "Luồng phản hồi đã kết thúc. Hãy thử lại."})
+                        break
+                    yield ": keep-alive\n\n"
+                    continue
+                yield frame(kind, data)
+                if kind in {"reply", "error"}:
+                    break
+        finally:
+            control.cancel()
+            with CancelScope(shield=True), suppress(asyncio.CancelledError):
+                await task
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"})

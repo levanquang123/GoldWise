@@ -87,6 +87,12 @@ button.account-link { background: transparent; color: #152035; padding: .4rem; f
 .assistant-table { max-width: 100%; overflow-x: auto; margin-block: .4rem; }
 .assistant-table table { min-width: 0; width: 100%; }
 .assistant-thinking { color: #465777; }
+.assistant-dots { display: inline-flex; gap: .2rem; margin-left: .45rem; vertical-align: middle; }
+.assistant-dots i { width: .3rem; height: .3rem; border-radius: 50%; background: currentColor; animation: assistant-dot 1.2s ease-in-out infinite; }
+.assistant-dots i:nth-child(2) { animation-delay: .15s; }
+.assistant-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes assistant-dot { 0%, 68%, 100% { opacity: .45; } 34% { opacity: 1; transform: translateY(-.16rem); } }
+@media (prefers-reduced-motion: reduce) { .assistant-dots i { animation: none; } }
 .assistant-send { min-width: 2.65rem; height: 2.65rem; font-size: 1.3rem; padding: 0; border-radius: 50%; }
 .assistant-panel .sentence-draft { border: 1px solid #dce3ee; border-radius: .75rem; padding: .75rem; }
 @media (max-width: 420px) {

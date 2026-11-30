@@ -1,6 +1,7 @@
 import { StrictMode, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, ApiError, errorMessage, type DecimalValue, type Portfolio, type Product, type Trade, type TradeType, type User } from './api'
+import { streamAssistant } from './assistantStream'
 import { Market } from './Market'
 import { EvaluationPage, ForecastImpact, ForecastPage } from './Forecast'
 import { Overview } from './Overview'
@@ -240,6 +241,9 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
   const [review, setReview] = useState<{ token: string; review: string }>()
   const [input, setInput] = useState('')
   const [pending, setPending] = useState(false)
+  const [phase, setPhase] = useState<string>()
+  const [retry, setRetry] = useState<string>()
+  const replyAbort = useRef<AbortController | undefined>(undefined)
   const [error, setError] = useState('')
   const [draft, setDraft] = useState<{ value: SentenceDraft; revision: number }>()
 
@@ -264,10 +268,12 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
     return () => { window.clearInterval(timer); controller.abort() }
   }, [])
 
+  useEffect(() => () => replyAbort.current?.abort(), [])
+
   useEffect(() => {
     const list = conversation.current
     if (list) list.scrollTop = list.scrollHeight
-  }, [turns, pending])
+  }, [turns, pending, phase])
 
   useEffect(() => {
     if (!composer.current) return
@@ -275,28 +281,39 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
     composer.current.style.height = Math.min(composer.current.scrollHeight, 112) + 'px'
   }, [input, provider])
 
-  async function send(event: FormEvent<HTMLFormElement>) {
+  function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const message = input.trim()
-    if (!message || pending || busy || !provider || (provider === 'gemini' && messages.length >= 8)) return
+    void ask(input.trim())
+  }
+
+  async function ask(message: string, retrying = false) {
+    if (!message || replyAbort.current || pending || busy || !provider || (provider === 'gemini' && messages.length >= 8)) return
+    if (!retrying) setTurns(previous => [...previous, { role: 'user', text: message }])
+    setInput('')
+    setError('')
+    setRetry(undefined)
     const greeting = message.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[!.?]+$/, '').trim()
     if (!aiOnline && /^(?:(?:xin )?chao(?: ban| tro ly| goldwise)?|hello|hi)$/.test(greeting)) {
-      setTurns(previous => [...previous, { role: 'user', text: message },
-        { role: 'assistant', text: 'Chào bạn! Hôm nay bạn muốn xem tài sản hay ghi một giao dịch?' }])
-      setInput('')
-      setError('')
+      setTurns(previous => [...previous, { role: 'assistant', text: 'Chào bạn! Hôm nay bạn muốn xem tài sản hay ghi một giao dịch?' }])
       return
     }
+    const controller = new AbortController()
+    replyAbort.current = controller
     setPending(true)
-    setError('')
+    setPhase('analysis')
+    setReview(undefined)
+    setDraft(undefined)
+    setTarget(undefined)
+    setNewTrade(undefined)
     try {
       const nextMessages = [...messages.slice(-7), message]
-      const result = await api<{
+      const result = await streamAssistant<{
         reply: string; draft: AssistantDraft | null; accepted: boolean; reset_context: boolean
         target: Trade | null; operation: 'update' | 'delete' | null; ai_online?: boolean | null
-      }>('/trade-assistant', {
-        method: 'POST', session: true, accountId, body: { messages: nextMessages },
+      }>(accountId, nextMessages, controller.signal, next => {
+        if (!controller.signal.aborted) setPhase(next)
       })
+      if (controller.signal.aborted) return
       if (typeof result.ai_online === 'boolean') {
         setAiOnline(result.ai_online)
         setInferenceVerified(result.ai_online)
@@ -315,12 +332,20 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
           },
         }) : undefined)
       }
-      setTurns(previous => [...previous, { role: 'user', text: message }, { role: 'assistant', text: result.reply }])
-      setInput('')
+      setTurns(previous => [...previous, { role: 'assistant', text: result.reply }])
+      if (result.ai_online === false && !result.accepted) setRetry(message)
     } catch (failure) {
-      reportError(failure)
+      if (controller.signal.aborted) {
+        setTurns(previous => [...previous, { role: 'assistant', text: 'Đã dừng phản hồi.' }])
+      } else {
+        reportError(failure)
+      }
+      setRetry(message)
     } finally {
+      if (replyAbort.current === controller) replyAbort.current = undefined
+      setPhase(undefined)
       setPending(false)
+      composer.current?.focus()
     }
   }
 
@@ -371,6 +396,7 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
     setTarget(undefined)
     setReview(undefined)
     setMessages([])
+    setRetry(undefined)
     setInput('')
     setError('')
   }
@@ -404,7 +430,11 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
             <strong>{turn.role === 'user' ? 'Bạn' : 'GoldWise'}</strong>
             {turn.role === 'user' ? turn.text : <AssistantMessage text={turn.text} />}
           </li>)}
-          {pending && <li className="assistant assistant-thinking" role="status">Đang suy nghĩ<span aria-hidden="true"> …</span></li>}
+          {phase && <li className="assistant assistant-thinking" role="status">
+            {{analysis: 'Đang phân tích câu hỏi', inference: 'Đang suy luận', receiving: 'Đang nhận kết quả AI',
+              lookup: 'Đang tra cứu dữ liệu', validation: 'Đang kiểm tra bản nháp'}[phase] ?? 'Đang xử lý'}
+            <span className="assistant-dots" aria-hidden="true"><i /><i /><i /></span>
+          </li>}
         </ol>
         {turns.length === 0 && !pending && !newTrade && <div className="assistant-suggestions">
           {['Tôi đang giữ bao nhiêu vàng?', 'Tháng này tôi mua bao nhiêu?'].map(prompt =>
@@ -420,11 +450,15 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
             }
           }} placeholder="Nhập câu hỏi…" value={input} onChange={event => setInput(event.target.value)}
             rows={1} maxLength={300} required disabled={pending || busy || limitReached} /></label>
-          <button className="assistant-send" aria-label="Gửi tin nhắn" title="Gửi tin nhắn"
-            disabled={pending || busy || !input.trim() || limitReached}>↑</button>
+          {phase ? <button type="button" className="assistant-send" aria-label="Dừng phản hồi" title="Dừng phản hồi"
+            onClick={() => replyAbort.current?.abort()}>■</button>
+            : <button type="submit" className="assistant-send" aria-label="Gửi tin nhắn" title="Gửi tin nhắn"
+              disabled={pending || busy || !input.trim() || limitReached}>↑</button>}
         </form>
         {limitReached && <p>Cuộc trò chuyện đã đủ 8 lượt. Bạn có thể kiểm tra bản nháp hiện có hoặc bắt đầu lại.</p>}
         {error && <p className="error" role="alert">{error}</p>}
+        {retry && <button type="button" className="secondary" disabled={pending || busy || Boolean(input.trim())}
+          onClick={() => void ask(retry, true)}>Thử lại tin nhắn</button>}
         {provider === 'portfolio' && !newTrade && !target && !review && <details className="assistant-trade-actions">
           <summary>Ghi giao dịch thủ công</summary>
           <div className="actions">
