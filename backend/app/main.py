@@ -9,6 +9,7 @@ from backend.app.database import DatabaseConfigError
 from backend.app.evaluation import router as evaluation_router
 from backend.app.forecasts import router as forecasts_router
 from backend.app.market import router as market_router
+from backend.app.trade_assistant import router as trade_assistant_router
 from backend.app.transactions import router as transactions_router
 
 app = FastAPI(title="GoldWise API", version="0.1.0")
@@ -25,6 +26,7 @@ app.include_router(transactions_router, prefix="/api/v1")
 app.include_router(market_router, prefix="/api/v1")
 app.include_router(evaluation_router, prefix="/api/v1")
 app.include_router(forecasts_router, prefix="/api/v1")
+app.include_router(trade_assistant_router, prefix="/api/v1")
 
 
 @app.exception_handler(RequestValidationError)

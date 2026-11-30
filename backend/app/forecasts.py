@@ -98,7 +98,7 @@ def forecast_impact(user_id: CurrentUser, db: DBSession) -> Impact:
     position = positions(db, user_id).get(forecast.product_id)
     if not position or position.quantity <= 0:
         return Impact(status="no_holding", forecast=forecast)
-    quote = latest_domestic(db, [forecast.product_id]).get(forecast.product_id)
+    quote = latest_domestic(db, [forecast.product_id], now).get(forecast.product_id)
     freshness = domestic_status(quote, now)
     if quote is None or freshness != "current":
         return Impact(status="stale_quote" if freshness == "stale" else "no_quote",

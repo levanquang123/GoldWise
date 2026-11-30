@@ -60,6 +60,12 @@ button.account-link { background: transparent; color: #152035; padding: .4rem; f
 .sentence-draft { margin-top: 1rem; padding-top: .8rem; border-top: 1px solid #d9dee7; }
 .sentence-draft h4 { margin: 0 0 .4rem; }
 .sentence-draft ul { padding-left: 1.9rem; }
+.chat-controls { margin-top: .9rem; }
+.chat-turns li, .chat-review { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-turns { position: relative; display: grid; gap: .6rem; list-style: none; padding: 0; max-height: 20rem; overflow-y: auto; }
+.chat-turns li { width: fit-content; max-width: min(90%, 38rem); padding: .6rem .8rem; border-radius: .6rem; background: #f0f3f8; }
+.chat-turns li.user { justify-self: end; background: #f8eed1; }
+.chat-turns strong { display: block; font-size: .85rem; }
 #trade-form > .actions { margin-bottom: .8rem; }
 label { display: grid; gap: .3rem; font-weight: 550; }
 input, select { min-width: 0; width: 100%; padding: .55rem .6rem; border: 1px solid #b9c4d3; border-radius: .4rem; color: inherit; background: #fff; font: inherit; }

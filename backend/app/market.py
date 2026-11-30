@@ -64,13 +64,13 @@ class MarketSnapshot(BaseModel):
     world_vnd_per_luong: Decimal | None
 
 
-def latest_domestic(db: Session, product_ids: list[UUID]) -> dict[UUID, DomesticQuote]:
+def latest_domestic(db: Session, product_ids: list[UUID], now: datetime) -> dict[UUID, DomesticQuote]:
     if not product_ids:
         return {}
     query = (
         select(market_prices)
         .where(market_prices.c.product_id.in_(product_ids), market_prices.c.source == OFFICIAL_SJC,
-               market_prices.c.observed_at.is_not(None))
+               market_prices.c.observed_at.is_not(None), market_prices.c.available_at <= now)
         .distinct(market_prices.c.product_id)
         .order_by(market_prices.c.product_id, market_prices.c.observed_at.desc(), market_prices.c.id.desc())
     )
@@ -78,7 +78,7 @@ def latest_domestic(db: Session, product_ids: list[UUID]) -> dict[UUID, Domestic
 
 
 def domestic_status(quote: DomesticQuote | None, now: datetime) -> Status:
-    if quote is None or quote.observed_at is None:
+    if quote is None or quote.observed_at is None or quote.observed_at > now:
         return "unavailable"
     return "current" if now - quote.observed_at <= DOMESTIC_MAX_AGE else "stale"
 
@@ -106,7 +106,7 @@ def market_latest(db: DBSession, product_id: UUID) -> MarketSnapshot:
     if db.scalar(select(products.c.id).where(products.c.id == product_id)) is None:
         raise HTTPException(404, "Không tìm thấy sản phẩm.")
     now = datetime.now(timezone.utc)
-    quote = latest_domestic(db, [product_id]).get(product_id)
+    quote = latest_domestic(db, [product_id], now).get(product_id)
     spot = external_snapshot(db, "XAU_USD", GOLD_API, now)
     fx = external_snapshot(db, "USD_VND", FRANKFURTER, now)
     converted = None

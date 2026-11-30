@@ -34,6 +34,49 @@ Tại Tổng quan hoặc Giao dịch, chọn **Ghi bằng câu** rồi nhập m�
 
 Chỉ nút **Xác nhận lưu giao dịch** mới gọi API tạo giao dịch hiện có. Câu nhập ban đầu được xử lý trong trình duyệt. Chạy `node --test frontend\tests\tradeSentence.test.ts` bằng Node 24 để kiểm tra các mẫu câu và tình huống mơ hồ.
 
+### Trợ lý GoldWise
+
+Trợ lý trả lời về số vàng đang giữ, giá vốn còn lại, giá trị danh mục, lãi/lỗ, lịch sử và thống kê. Backend đọc dữ liệu theo tài khoản đã xác thực, tính theo sổ giao dịch và chỉ định giá bằng báo giá mua vào đủ mới đã có tại thời điểm tra cứu. Nội dung trả lời và dữ liệu lấy từ sổ do backend xử lý trực tiếp. Ở chế độ local, Ollama chỉ nhận câu chat cần trích xuất cho một giao dịch mua hoặc bán đã thực hiện.
+
+Ví dụ: “Tôi đang giữ bao nhiêu vàng?”, “Lịch sử mua bán”, tiếp theo là “Còn tháng trước?” và “Chỉ bán”. “Thống kê theo tuần tháng này” tổng hợp số lần mua bán, khối lượng, tiền trả và tiền thu gồm phí. Lịch sử hiện tối đa 10 giao dịch gần nhất. Thống kê hiện tối đa 12 kỳ có giao dịch. Thời gian dùng lịch Việt Nam và hỗ trợ ngày đầy đủ, tháng/năm, khoảng giữa hai ngày, cùng các mốc như tuần này hoặc tháng trước. Trình duyệt gửi tối đa 8 tin nhắn gần nhất để giữ ngữ cảnh. Nút **Cuộc trò chuyện mới** xóa ngữ cảnh hiện tại.
+
+Backend xác định đơn giá và phí từ các câu trả lời rõ ràng, giữ phí khi người dùng chỉ sửa giá, và yêu cầu làm rõ tổng tiền với đơn giá. Để sửa hoặc hủy giao dịch đã lưu, hỏi lịch sử để tìm mã, rồi nhập “sửa giao dịch #123” hoặc “hủy giao dịch #123” với mã tương ứng. Khi sửa, nhập thay đổi trong biểu mẫu.
+
+**Xem lại giao dịch** gọi `POST /api/v1/trade-assistant/preview` để chuẩn hóa và hiển thị nội dung. Chỉ bước xác nhận tiếp theo gọi `POST /api/v1/trade-assistant/confirm` để ghi. Mã xác nhận gắn với tài khoản, thao tác và bản dữ liệu đã duyệt, có hiệu lực 15 phút. Backend từ chối sửa hoặc xóa nếu giao dịch gốc đã thay đổi. Gửi lại cùng xác nhận đã thực hiện thành công trả về cùng trạng thái thành công trong thời hạn. Trợ lý từ chối ghi nếu đã có giao dịch trùng toàn bộ trường nghiệp vụ. Nếu hai giao dịch giống nhau thực sự đã xảy ra, có thể nhập giao dịch còn lại từ màn Giao dịch.
+
+#### Chạy trên Render
+
+Sau khi áp dụng revision `0007_assistant_confirmations`, đặt `GOLDWISE_AI_MODE=portfolio` để bật phần tra cứu và giao dịch qua biểu mẫu. Người dùng chọn **Ghi mua** hoặc **Ghi bán** trong trợ lý để mở bản nháp. Sửa và hủy dùng mã giao dịch trong lịch sử. Chế độ này xử lý số liệu và câu tra cứu trong FastAPI, với cùng bước xem lại và xác nhận như bản local.
+
+#### Chạy local bằng Ollama
+
+Chế độ local dùng mô hình `qwen3:1.7b` đã có trên ổ D:. Backend chỉ chấp nhận chế độ này khi frontend dùng địa chỉ loopback. Ollama nhận một lượt mỗi lần. Luồng xác nhận cần bảng `goldwise.assistant_confirmations` từ revision `0007_assistant_confirmations`. Migration đã được chạy thử và hoàn tác trong kiểm thử. Khi nghiệm thu trên trình duyệt, dùng môi trường Supabase kiểm thử có schema tương ứng.
+
+Khi Ollama đang chạy ở `127.0.0.1:11435`, mở hai cửa sổ CMD tại gốc dự án. Chạy nhóm đầu trong cửa sổ thứ nhất và nhóm sau trong cửa sổ thứ hai.
+
+```bat
+set "GOLDWISE_AI_MODE=ollama"
+set "FRONTEND_ORIGIN=http://127.0.0.1:5173"
+.venv\Scripts\python.exe -X utf8 -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+```
+
+```bat
+set "VITE_API_BASE_URL=http://127.0.0.1:8000"
+npm --prefix frontend run dev
+```
+
+Mở `http://127.0.0.1:5173`, đăng nhập rồi chọn **Tổng quan → Trợ lý GoldWise**. Giao dịch đã xác nhận được lưu vào tài khoản trong Supabase theo cấu hình backend. Để chạy ca kiểm thử với Ollama thật và tài khoản thử trong transaction hoàn tác, đặt `GOLDWISE_TEST_OLLAMA=1` rồi chạy `.venv\Scripts\python.exe -X utf8 -m unittest backend.tests.test_portfolio_assistant -v`.
+
+#### Bật Gemini trên production
+
+Mặc định trợ lý tắt. Trước khi bật production, kiểm thử Gemini bằng câu giả và review SQL revision `0006_trade_chat_quota`. Chỉ cấu hình `GOLDWISE_AI_MODE=paid` trên Render khi dự án Google đã có billing và người vận hành chấp nhận chi phí. Đặt `GEMINI_API_KEY` dưới biến môi trường backend. Không dùng quota miễn phí cho câu chat có nội dung riêng tư. Trợ lý giới hạn 12 lượt gọi/tài khoản và 120 lượt gọi toàn ứng dụng theo ngày UTC, tối thiểu 5 giây giữa hai lượt gọi của cùng tài khoản. Mỗi cuộc trò chuyện giữ tối đa 8 tin nhắn hợp lệ, mỗi tin tối đa 300 ký tự. Supabase chỉ lưu bộ đếm sử dụng.
+
+Để thử kết nối bằng khóa local và dữ liệu giả, có thể đặt `GEMINI_API_KEY` vào `.env` rồi chạy lệnh dưới đây. Lệnh chỉ in loại giao dịch và trường đơn vị từ Gemini, không ghi cơ sở dữ liệu.
+
+```bat
+.venv\Scripts\python.exe -X utf8 -c "from datetime import date; from backend.app.config import get_setting; from backend.app.trade_assistant import extract; key = get_setting('GEMINI_API_KEY'); assert key, 'Missing GEMINI_API_KEY'; result = extract(key, ['Hom qua toi mua 2 chi vang mieng SJC tai TP HCM', '12 trieu VND mot chi, khong phi'], date(2026, 11, 29)); assert result.type == 'BUY' and result.unit == 'chi' and result.transaction_date == date(2026, 11, 28); print(result.type, result.unit)"
+```
+
 ### Triển khai phiên trình duyệt
 
 Sinh SQL bằng `.venv\Scripts\python.exe -X utf8 -m alembic -c backend\alembic.ini upgrade 0004_forecasts:0005_auth_sessions --sql` và review trước khi áp dụng. Thứ tự triển khai là áp dụng revision `0005_auth_sessions`, cập nhật FastAPI, rồi triển khai frontend. Production dùng HTTPS trên các tên miền cùng site `goldwise.levanquang.com` và `api.goldwise.levanquang.com`. Khi chạy local, mở cả frontend và API trên `127.0.0.1` để trình duyệt gửi cookie. Bản HTML frontend cũ vẫn có thể gọi endpoint Bearer trong thời gian triển khai.

@@ -1,11 +1,11 @@
-import { StrictMode, useCallback, useEffect, useState, type FormEvent } from 'react'
+import { StrictMode, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, ApiError, errorMessage, type DecimalValue, type Portfolio, type Product, type Trade, type TradeType, type User } from './api'
 import { Market } from './Market'
 import { EvaluationPage, ForecastImpact, ForecastPage } from './Forecast'
 import { Overview } from './Overview'
 import { PortfolioAllocation } from './PortfolioAllocation'
-import { parseTradeSentence, type SentenceDraft } from './tradeSentence'
+import { parseTradeSentence, type SentenceDraft, type TradeUnit } from './tradeSentence'
 import './styles.css'
 
 const moneyFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
@@ -103,9 +103,10 @@ function AccountForm({ onLogin }: { onLogin: () => void }) {
   )
 }
 
-function TradeForm({ products, editing, busy, initialTrade, sentenceDraft, onSave, onCancel }: {
+function TradeForm({ products, editing, busy, confirmDisabled = false, initialTrade, sentenceDraft, reviewOnly = false, onSave, onCancel }: {
   products: Product[]; editing: Trade | null; busy: boolean; initialTrade?: TradeType
   sentenceDraft?: SentenceDraft
+  confirmDisabled?: boolean; reviewOnly?: boolean
   onSave: (body: object) => void; onCancel?: () => void
 }) {
   const [unit, setUnit] = useState<string>(sentenceDraft?.unit ?? (initialTrade ? 'chi' : 'gram'))
@@ -114,11 +115,12 @@ function TradeForm({ products, editing, busy, initialTrade, sentenceDraft, onSav
   const [price, setPrice] = useState<string>(sentenceDraft?.price ?? editing?.unit_price ?? '')
   const [fee, setFee] = useState<string>(sentenceDraft?.fee ?? editing?.fee ?? '0')
   const units: Record<string, string> = { gram: 'gram', chi: 'chỉ', luong: 'lượng', '': 'chọn đơn vị' }
-  const total = Number(quantity) * Number(price) + (kind === 'BUY' ? 1 : -1) * Number(fee)
-  const hasTotal = Number(quantity) > 0 && Number(price) > 0 && fee !== '' && Number(fee) >= 0 && Number.isFinite(total)
+  const total = reviewOnly ? 0 : Number(quantity) * Number(price) + (kind === 'BUY' ? 1 : -1) * Number(fee)
+  const hasTotal = !reviewOnly && Number(quantity) > 0 && Number(price) > 0 && fee !== '' && Number(fee) >= 0 && Number.isFinite(total)
   return (
     <form className="trade-form" onSubmit={(event) => {
       event.preventDefault()
+      if (busy || confirmDisabled) return
       onSave(Object.fromEntries(new FormData(event.currentTarget)))
     }}>
       <label>Sản phẩm<select name="product_id" required defaultValue={sentenceDraft?.productId ?? editing?.product_id ?? products[0]?.id}>
@@ -137,8 +139,8 @@ function TradeForm({ products, editing, busy, initialTrade, sentenceDraft, onSav
       <label>Đơn giá (₫/{units[unit]})<input name="unit_price" type="number" min="0.000001" step="0.000001" required value={price} onChange={event => setPrice(event.target.value)} /></label>
       <label>Phí (₫)<input name="fee" type="number" min="0" step="0.01" required value={fee} onChange={event => setFee(event.target.value)} /></label>
       <div className="trade-submit">
-        <output className="trade-total">{kind === 'BUY' ? 'Ước tính tiền trả' : 'Ước tính tiền thu'} <strong>{hasTotal ? moneyFormat.format(total) + ' ₫' : '—'}</strong></output>
-        <div className="actions"><button disabled={busy || !products.length}>{busy ? 'Đang lưu…' : editing ? 'Lưu thay đổi' : sentenceDraft ? 'Xác nhận lưu giao dịch' : 'Lưu giao dịch'}</button>
+        {!reviewOnly && <output className="trade-total">{kind === 'BUY' ? 'Ước tính tiền trả' : 'Ước tính tiền thu'} <strong>{hasTotal ? moneyFormat.format(total) + ' ₫' : '—'}</strong></output>}
+        <div className="actions"><button disabled={busy || confirmDisabled || !products.length}>{reviewOnly ? 'Xem lại giao dịch' : busy ? 'Đang lưu…' : editing ? 'Lưu thay đổi' : sentenceDraft ? 'Xác nhận lưu giao dịch' : 'Lưu giao dịch'}</button>
           {onCancel && <button type="button" className="secondary" onClick={onCancel} disabled={busy}>Hủy</button>}</div>
       </div>
     </form>
@@ -186,6 +188,203 @@ function TradeSentence({ products, busy, onSave, onCancel }: {
   </div>
 }
 
+type AssistantDraft = {
+  product_id: string; type: TradeType; quantity: string; unit: TradeUnit
+  unit_price: string; fee: string; transaction_date: string
+}
+
+function TradeChat({ accountId, products, busy, onSave, onChanged, onCancel, onExpired }: {
+  accountId: string; products: Product[]; busy: boolean
+  onSave: (body: object) => void; onChanged: () => void; onCancel: () => void; onExpired: () => void
+}) {
+  type Provider = 'ollama' | 'portfolio' | 'gemini'
+  const [provider, setProvider] = useState<Provider | null>()
+  const [newTrade, setNewTrade] = useState<TradeType>()
+  const [messages, setMessages] = useState<string[]>([])
+  const [turns, setTurns] = useState<{ role: 'user' | 'assistant'; text: string }[]>([])
+  const conversation = useRef<HTMLOListElement>(null)
+  const [target, setTarget] = useState<{ value: Trade; operation: 'update' | 'delete' }>()
+  const [review, setReview] = useState<{ token: string; review: string }>()
+  const [input, setInput] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const [draft, setDraft] = useState<{ value: SentenceDraft; revision: number }>()
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void api<{ provider: Provider | null }>('/trade-assistant/availability', { session: true, signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setProvider(result.provider) })
+      .catch(() => { if (!controller.signal.aborted) setProvider(null) })
+    return () => controller.abort()
+  }, [])
+
+  useEffect(() => {
+    const list = conversation.current
+    const latest = list?.lastElementChild
+    if (list && latest instanceof HTMLElement) list.scrollTop = latest.offsetTop
+  }, [turns])
+
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const message = input.trim()
+    if (!message || pending || busy || !provider || (provider === 'gemini' && messages.length >= 8)) return
+    setPending(true)
+    setError('')
+    try {
+      const nextMessages = [...messages.slice(-7), message]
+      const result = await api<{
+        reply: string; draft: AssistantDraft | null; accepted: boolean; reset_context: boolean
+        target: Trade | null; operation: 'update' | 'delete' | null
+      }>('/trade-assistant', {
+        method: 'POST', session: true, accountId, body: { messages: nextMessages },
+      })
+      if (result.accepted) {
+        setMessages(result.reset_context ? [] : nextMessages)
+        setTarget(result.target && result.operation ? { value: result.target, operation: result.operation } : undefined)
+        setReview(undefined)
+        setNewTrade(undefined)
+        setDraft(previous => result.draft ? ({
+          revision: (previous?.revision ?? 0) + 1,
+          value: {
+            kind: result.draft.type, productId: result.draft.product_id, date: result.draft.transaction_date,
+            unit: result.draft.unit, quantity: result.draft.quantity, price: result.draft.unit_price,
+            fee: result.draft.fee, questions: [],
+          },
+        }) : undefined)
+      }
+      setTurns(previous => [...previous, { role: 'user', text: message }, { role: 'assistant', text: result.reply }])
+      setInput('')
+    } catch (failure) {
+      reportError(failure)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  function reportError(failure: unknown) {
+    if (failure instanceof ApiError && failure.status === 401) onExpired()
+    else setError(errorMessage(failure))
+  }
+
+  async function preview(body?: object) {
+    if (pending || busy || input.trim()) return
+    setPending(true)
+    setError('')
+    try {
+      setReview(await api<{ token: string; review: string }>('/trade-assistant/preview', {
+        session: true, accountId, method: 'POST',
+        body: { operation: target?.operation ?? 'create', expected: target?.value, draft: body },
+      }))
+    } catch (failure) {
+      reportError(failure)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function confirm() {
+    if (!review || pending || busy || input.trim()) return
+    setPending(true)
+    setError('')
+    try {
+      await api('/trade-assistant/confirm', {
+        session: true, accountId, method: 'POST', body: { token: review.token },
+      })
+      const text = target?.operation === 'delete' ? 'Đã hủy giao dịch.'
+        : target?.operation === 'update' ? 'Đã cập nhật giao dịch.' : 'Đã lưu giao dịch.'
+      setTurns(previous => [...previous, { role: 'assistant', text }])
+      startOver()
+      onChanged()
+    } catch (failure) {
+      reportError(failure)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  function startOver() {
+    setNewTrade(undefined)
+    setDraft(undefined)
+    setTarget(undefined)
+    setReview(undefined)
+    setMessages([])
+    setInput('')
+    setError('')
+  }
+
+  const limitReached = provider === 'gemini' && messages.length >= 8
+  const actionDisabled = pending || busy || Boolean(input.trim())
+  return <div className="trade-chat">
+    {provider === undefined ? <p role="status">Đang kiểm tra trợ lý…</p>
+      : provider === null ? <p role="status">Trợ lý AI chưa khả dụng. Bạn có thể ghi giao dịch bằng form.</p>
+      : <>
+        <ol ref={conversation} className="chat-turns" aria-label="Cuộc trò chuyện" aria-live="polite">
+          <li className="assistant"><strong>Trợ lý GoldWise</strong> {provider === 'gemini'
+            ? 'Bạn đã mua hay bán vàng? Hãy kể về một giao dịch bạn muốn ghi.'
+            : 'Bạn có thể hỏi “Tôi đang giữ bao nhiêu vàng?” hoặc “Lịch sử mua bán tháng này”. Để sửa hoặc hủy, dùng mã giao dịch trong lịch sử.'}</li>
+          {turns.map((turn, index) => <li key={index} className={turn.role}>
+            <strong>{turn.role === 'user' ? 'Bạn' : 'Trợ lý GoldWise'}</strong> {turn.text}
+          </li>)}
+        </ol>
+        {provider === 'ollama' && <p>Ollama xử lý câu ghi giao dịch trên máy đang chạy GoldWise.</p>}
+        {provider === 'gemini' && <p>Nội dung bạn gửi được chuyển tới Gemini để hiểu giao dịch.</p>}
+        <form className="sentence-form" onSubmit={event => void send(event)}>
+          <label>Tin nhắn<textarea value={input} onChange={event => setInput(event.target.value)}
+            rows={2} maxLength={300} required disabled={pending || busy || limitReached} /></label>
+          <div className="actions"><button disabled={pending || busy || !input.trim() || limitReached}>
+            {pending ? 'Đang trả lời…' : 'Gửi'}</button></div>
+        </form>
+        {limitReached && <p>Cuộc trò chuyện đã đủ 8 lượt. Bạn có thể kiểm tra bản nháp hiện có hoặc bắt đầu lại.</p>}
+        {error && <p className="error" role="alert">{error}</p>}
+        {provider === 'portfolio' && !newTrade && !target && !review && <div className="actions">
+          <button type="button" className="secondary" disabled={actionDisabled} onClick={() => setNewTrade('BUY')}>Ghi mua</button>
+          <button type="button" className="secondary" disabled={actionDisabled} onClick={() => setNewTrade('SELL')}>Ghi bán</button>
+        </div>}
+        {(draft || target || newTrade || review) && <div className="sentence-draft">
+          {input.trim() && <p>Gửi tin nhắn đang nhập hoặc xóa nội dung ô chat trước khi xác nhận.</p>}
+          <div hidden={Boolean(review)}>
+            {newTrade && <>
+              <h4>{newTrade === 'BUY' ? 'Ghi mua vàng' : 'Ghi bán vàng'}</h4>
+              <TradeForm products={products} editing={null} initialTrade={newTrade} reviewOnly
+                busy={busy} confirmDisabled={actionDisabled} onSave={body => void preview(body)}
+                onCancel={() => { setNewTrade(undefined); setError('') }} />
+            </>}
+            {draft && <>
+              <h4>Bản nháp giao dịch</h4>
+              <TradeForm key={draft.revision} products={products} editing={null} sentenceDraft={draft.value}
+                busy={busy} confirmDisabled={actionDisabled} reviewOnly={provider === 'ollama'}
+                onSave={provider === 'ollama' ? body => void preview(body) : onSave} />
+            </>}
+            {target?.operation === 'update' && <>
+              <h4>Sửa giao dịch #{target.value.id}</h4>
+              <TradeForm key={target.value.id} products={products} editing={target.value} reviewOnly
+                busy={busy} confirmDisabled={actionDisabled} onSave={body => void preview(body)} />
+            </>}
+            {target?.operation === 'delete' && <button type="button" disabled={actionDisabled}
+              onClick={() => void preview()}>Xem lại giao dịch #{target.value.id} cần hủy</button>}
+          </div>
+          {review && <>
+            <h4>Xác nhận thay đổi</h4>
+            <p className="chat-review">{review.review}</p>
+            <div className="actions">
+              <button type="button" disabled={actionDisabled} onClick={() => void confirm()}>
+                {target?.operation === 'delete' ? 'Xác nhận hủy giao dịch'
+                  : target?.operation === 'update' ? 'Xác nhận lưu chỉnh sửa' : 'Xác nhận lưu giao dịch'}
+              </button>
+              <button type="button" className="secondary" disabled={pending || busy}
+                onClick={() => { setReview(undefined); setError('') }}>Quay lại</button>
+            </div>
+          </>}
+        </div>}
+      </>}
+    <div className="actions chat-controls">
+      {provider && (turns.length > 0 || input.trim()) && <button type="button" className="secondary"
+        disabled={busy || pending} onClick={() => { startOver(); setTurns([]) }}>Cuộc trò chuyện mới</button>}
+      <button type="button" className="secondary" disabled={busy || pending} onClick={onCancel}>Đóng chat</button>
+    </div>
+  </div>
+}
+
 const pageSize = 25
 const defaultFilters = { product_id: '', type: '', date_from: '', date_to: '' }
 
@@ -193,7 +392,7 @@ function QuickPortfolio({ overviewRevision, onAccount, onExpired }: {
   overviewRevision: number; onAccount: () => void; onExpired: () => void
 }) {
   const [summary, setSummary] = useState<{ user: User; products: Product[]; portfolio: Portfolio }>()
-  const [draft, setDraft] = useState<TradeType | 'sentence'>()
+  const [draft, setDraft] = useState<TradeType | 'sentence' | 'chat'>()
   const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -267,11 +466,15 @@ function QuickPortfolio({ overviewRevision, onAccount, onExpired }: {
       <button type="button" disabled={loading || !summary?.products.length} onClick={() => { setSaved(false); setDraft('BUY') }}>Ghi mua</button>
       <button type="button" className="secondary" disabled={loading || !summary?.products.length} onClick={() => { setSaved(false); setDraft('SELL') }}>Ghi bán</button>
       <button type="button" className="secondary" disabled={loading || !summary?.products.length} onClick={() => { setSaved(false); setDraft('sentence') }}>Ghi bằng câu</button>
+      <button type="button" className="secondary" disabled={loading || !summary} onClick={() => { setSaved(false); setDraft('chat') }}>Trợ lý GoldWise</button>
     </div>}
     {draft && summary && <section className="quick-trade" aria-labelledby="quick-trade-title">
-      <h3 id="quick-trade-title">Ghi giao dịch</h3>
+      <h3 id="quick-trade-title">{draft === 'chat' ? 'Trợ lý GoldWise' : 'Ghi giao dịch'}</h3>
       {draft === 'sentence' ? <TradeSentence products={summary.products} busy={busy}
         onSave={body => void save(body)} onCancel={() => { setDraft(undefined); setSaveError('') }} />
+        : draft === 'chat' ? <TradeChat key={summary.user.id} accountId={summary.user.id} products={summary.products} busy={busy}
+          onSave={body => void save(body)} onChanged={refresh} onExpired={onExpired}
+          onCancel={() => { setDraft(undefined); setSaveError('') }} />
         : <TradeForm editing={null} products={summary.products} initialTrade={draft} busy={busy}
           onSave={body => void save(body)} onCancel={() => { setDraft(undefined); setSaveError('') }} />}
       {saveError && <p role="alert" className="error">{saveError}</p>}

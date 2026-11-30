@@ -205,8 +205,8 @@ def portfolio_summary(db: Session, user_id: UUID) -> Portfolio:
     positions_by_product = positions(db, user_id)
     open_positions = [(product_id, position) for product_id, position in positions_by_product.items()
                       if position.quantity > 0]
-    quotes = latest_domestic(db, [product_id for product_id, _ in open_positions])
     now = datetime.now(timezone.utc)
+    quotes = latest_domestic(db, [product_id for product_id, _ in open_positions], now)
     holdings = []
     unrounded_value = Decimal(0)
     all_valued = True
