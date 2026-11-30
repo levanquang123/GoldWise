@@ -228,6 +228,14 @@ function TradeChat({ accountId, products, busy, onSave, onChanged, onCancel, onE
     event.preventDefault()
     const message = input.trim()
     if (!message || pending || busy || !provider || (provider === 'gemini' && messages.length >= 8)) return
+    const greeting = message.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[!.?]+$/, '').trim()
+    if (/^(?:(?:xin )?chao(?: ban| tro ly| goldwise)?|hello|hi)$/.test(greeting)) {
+      setTurns(previous => [...previous, { role: 'user', text: message },
+        { role: 'assistant', text: 'Chào bạn! Hôm nay bạn muốn xem tài sản hay ghi một giao dịch?' }])
+      setInput('')
+      setError('')
+      return
+    }
     setPending(true)
     setError('')
     try {
@@ -328,17 +336,20 @@ function TradeChat({ accountId, products, busy, onSave, onChanged, onCancel, onE
         </ol>
         {provider === 'ollama' && <p>Ollama xử lý câu ghi giao dịch trên máy đang chạy GoldWise.</p>}
         {provider === 'gemini' && <p>Nội dung bạn gửi được chuyển tới Gemini để hiểu giao dịch.</p>}
-        <form className="sentence-form" onSubmit={event => void send(event)}>
-          <label>Tin nhắn<textarea value={input} onChange={event => setInput(event.target.value)}
-            rows={2} maxLength={300} required disabled={pending || busy || limitReached} /></label>
+        <form className="assistant-composer" onSubmit={event => void send(event)}>
+          <label aria-label="Tin nhắn"><textarea aria-label="Tin nhắn" placeholder="Nhập câu hỏi…" value={input} onChange={event => setInput(event.target.value)}
+            rows={1} maxLength={300} required disabled={pending || busy || limitReached} /></label>
           <div className="actions"><button disabled={pending || busy || !input.trim() || limitReached}>
             {pending ? 'Đang trả lời…' : 'Gửi'}</button></div>
         </form>
         {limitReached && <p>Cuộc trò chuyện đã đủ 8 lượt. Bạn có thể kiểm tra bản nháp hiện có hoặc bắt đầu lại.</p>}
         {error && <p className="error" role="alert">{error}</p>}
-        {provider === 'portfolio' && !newTrade && !target && !review && <div className="actions">
-          <button type="button" className="secondary" disabled={actionDisabled} onClick={() => setNewTrade('BUY')}>Ghi mua</button>
-          <button type="button" className="secondary" disabled={actionDisabled} onClick={() => setNewTrade('SELL')}>Ghi bán</button>
+        {provider === 'portfolio' && !newTrade && !target && !review && <div className="assistant-trade-actions">
+          <p>Đã mua hoặc bán vàng? Tạo bản nháp rồi xem lại trước khi lưu.</p>
+          <div className="actions">
+          <button type="button" className="secondary" disabled={actionDisabled} onClick={() => setNewTrade('BUY')}>Tạo bản nháp mua</button>
+          <button type="button" className="secondary" disabled={actionDisabled} onClick={() => setNewTrade('SELL')}>Tạo bản nháp bán</button>
+          </div>
         </div>}
         {(draft || target || newTrade || review) && <div className="sentence-draft">
           {input.trim() && <p>Gửi tin nhắn đang nhập hoặc xóa nội dung ô chat trước khi xác nhận.</p>}
