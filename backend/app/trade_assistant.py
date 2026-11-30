@@ -5,6 +5,7 @@ import re
 from datetime import date, datetime
 from http.client import HTTPException as HTTPClientError
 from threading import BoundedSemaphore
+import logging
 from typing import Annotated, Literal
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -14,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from sqlalchemy import select, text
 
-from backend.app import ollama_tunnel
+from backend.app import assistant_dialogue, ollama_tunnel
 from backend.app.assistant_actions import hosted_portfolio_enabled, ollama_enabled, owned_transaction, router as actions_router
 from backend.app.assistant_queries import explicit_intent, read_request, answer_query
 from backend.app.auth import CurrentUser
@@ -36,6 +37,9 @@ IDENTIFIERS = re.compile(r"\S+@\S+|https?://|\b(sdt|cccd|cmnd|so tai khoan|so di
 MODEL = "gemini-3.1-flash-lite"
 OLLAMA_MODEL = ollama_tunnel.MODEL
 OLLAMA_SLOT = BoundedSemaphore(1)
+logger = logging.getLogger(__name__)
+ENTRY = re.compile(r"\b(?:ghi giao dich|(?:mua|ban)\s+(?:\d|mot\b|hai\b|ba\b|bon\b|nam\b|vang\b|sjc\b))")
+QUESTION = re.compile(r"\?|\b(?:bao nhieu|nhieu (?:khong|ko|k)|lich su|thong ke|co nen)\b")
 INTRO = "Tôi hỗ trợ ghi giao dịch vàng đã thực hiện. Bạn có thể bắt đầu bằng câu như: Hôm qua tôi mua 2 chỉ SJC."
 SYSTEM_INSTRUCTION = """
 You are GoldWise's transaction intake assistant. Extract at most one completed gold purchase or sale
@@ -206,6 +210,7 @@ def availability(_: CurrentUser, response: Response) -> dict[str, str | bool | N
     state = {"enabled": provider is not None, "provider": provider}
     if access := ollama_tunnel.credentials():
         state["ai_online"] = ollama_tunnel.online(access)
+        state["inference_verified"] = state["ai_online"] and ollama_tunnel.inference_verified()
     return state
 
 
@@ -241,7 +246,43 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
             )
         if ACTION_PREFIX.match(last):
             return ChatReply(reply="Hãy cho biết mã giao dịch, ví dụ sửa giao dịch #123. Bạn có thể hỏi lịch sử để tìm mã.")
-        if request := read_request(messages):
+        request = read_request(messages)
+        trade_messages = messages
+        for index in range(len(messages) - 1, -1, -1):
+            candidate = normalized(messages[index])
+            if ENTRY.search(candidate) and not QUESTION.search(candidate) and not explicit_intent(candidate):
+                trade_messages = messages[index:]
+                break
+            if explicit_intent(candidate):
+                break
+        first = normalized(trade_messages[0])
+        transaction_intake = bool(ENTRY.search(first) and not QUESTION.search(first) and not request)
+        if access and transaction_intake:
+            messages = trade_messages
+        if access and not transaction_intake:
+            if ollama_tunnel.online(access) and OLLAMA_SLOT.acquire(blocking=False):
+                try:
+                    reserve_quota(db, user_id)
+                    intent = assistant_dialogue.classify(messages, access)
+                except ValueError:
+                    ollama_tunnel.mark_offline()
+                    logger.info("Ollama dialogue inference unavailable; using basic assistant")
+                except HTTPException as error:
+                    if error.status_code != 429:
+                        raise
+                else:
+                    ollama_tunnel.mark_inference()
+                    logger.info("Ollama dialogue inference completed")
+                    return ChatReply(reply=assistant_dialogue.answer(db, user_id, intent, today), ai_online=True)
+                finally:
+                    OLLAMA_SLOT.release()
+            if request:
+                return ChatReply(reply=answer_query(db, user_id, request, today))
+            return ChatReply(
+                reply="Mình chưa hiểu câu này ở chế độ cơ bản. Bạn có thể hỏi về số vàng đang giữ hoặc mở bản nháp mua/bán.",
+                accepted=False, ai_online=ollama_tunnel.online(access),
+            )
+        if request:
             return ChatReply(reply=answer_query(db, user_id, request, today))
         if not local and not access:
             return ChatReply(reply=("Bạn có thể hỏi về tài sản, giá vốn, lịch sử và thống kê. "
@@ -264,6 +305,8 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
         try:
             reserve_quota(db, user_id)
             result = extract_ollama(messages, today, access)
+            ollama_tunnel.mark_inference()
+            logger.info("Ollama transaction inference completed")
         except HTTPException as error:
             if error.status_code != 503:
                 raise
@@ -300,4 +343,5 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
         })
     except ValidationError:
         return ChatReply(reply="Thông tin chưa hợp lệ. Bạn hãy kiểm tra lại ngày, khối lượng, đơn giá và phí.")
-    return ChatReply(reply="Tôi đã tổng hợp bản nháp. Bạn kiểm tra rồi xác nhận để lưu.", draft=draft)
+    return ChatReply(reply="Mình đã tạo bản nháp. Bạn xem lại trước khi xác nhận nhé.", draft=draft,
+                     ai_online=True if access else None)

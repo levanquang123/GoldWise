@@ -11,6 +11,7 @@ UNIT = r"(?P<unit>chi|luong|gram|g)\b"
 FEE = re.compile(r"\b(?:phi|tien cong)\s*[:=]?\s*" + AMOUNT)
 NO_FEE = re.compile(r"\b(?:khong (?:mat |co )?phi|phi\s+(?:khong|mien))\b")
 PER_UNIT = re.compile(r"(?<![\w.,+-])" + AMOUNT + r"\s*(?:/\s*|(?:mot|moi|tren)\s+)" + UNIT)
+PER_UNIT_PREFIX = re.compile(r"\b(?:moi|tren)\s+" + UNIT + r"\s*(?:(?:la|gia)\s+)?[:=]?\s*" + AMOUNT)
 UNIT_PRICE = re.compile(r"\bdon gia\s*[:=]?\s*(?:(?:la|thanh|sang|xuong|len|ve)\s+)?" + AMOUNT)
 TOTAL_PRICE = re.compile(r"\btong(?:\s+(?:tien|so tien|cong))?\s*[:=]?\s*" + AMOUNT)
 AMBIGUOUS = re.compile(r"(?<!don )\bgia\s*[:=]?\s*" + AMOUNT)
@@ -66,7 +67,7 @@ def confirmed_amounts(messages: list[str], quantity: str | None, unit: str | Non
         if re.search(r"\b(phi|tien cong)\b", content):
             fee = Decimal(0) if free and not fees else amount(fees[0]) if len(fees) == 1 and not free else None
         price_text = FEE.sub("", content)
-        direct = list(PER_UNIT.finditer(price_text))
+        direct = [*PER_UNIT.finditer(price_text), *PER_UNIT_PREFIX.finditer(price_text)]
         labelled = list(UNIT_PRICE.finditer(price_text))
         totals = list(TOTAL_PRICE.finditer(price_text))
         ambiguous = list(AMBIGUOUS.finditer(price_text))

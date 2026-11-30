@@ -12,9 +12,9 @@ from sqlalchemy.orm import Session
 from backend.app.assistant_actions import cash, display_number
 from backend.app.tables import products, transactions
 from backend.app.trade_chat_amounts import normalized
-from backend.app.transactions import list_transactions, money, owned_by, portfolio_summary
+from backend.app.transactions import list_transactions, money, owned_by, portfolio_summary, positions
 
-Intent = Literal["portfolio", "history", "statistics"]
+Intent = Literal["portfolio", "profit", "history", "statistics"]
 HISTORY = re.compile(r"\b(lich su|danh sach|liet ke|giao dich gan (?:nhat|day)|giao dich nao|da (?:mua|ban) (?:gi|nhung gi))\b")
 STATISTICS = re.compile(
     r"\b(thong ke|bao nhieu giao dich|bao nhieu lan|tong (?:tien|so tien) (?:mua|ban)|"
@@ -113,8 +113,26 @@ def vnd(value: Decimal | None) -> str:
         return f"{display_number(money(value))} ₫"
 
 
+def realized_in_period(db: Session, user_id: UUID, period: str, today: date) -> str:
+    start, end = date_bounds(period, today)
+    if start is None or end is None:
+        return "Bạn muốn xem lãi/lỗ đã thực hiện trong kỳ nào?"
+    with localcontext() as context:
+        context.prec = 48
+        before = sum((p.realized for p in positions(db, user_id, through=start - timedelta(days=1)).values()), Decimal(0))
+        after = sum((p.realized for p in positions(db, user_id, through=min(end, today)).values()), Decimal(0))
+        return (f"Từ {start:%d/%m/%Y} đến {min(end, today):%d/%m/%Y}, "
+                f"lãi/lỗ đã thực hiện từ giao dịch bán là **{vnd(after - before)}**. "
+                "Con số này chưa tính biến động giá của vàng bạn vẫn giữ.")
+
+
 def answer_query(db: Session, user_id: UUID, request: tuple[Intent, list[str]], today: date) -> str:
     intent, filters = request
+    if intent == "profit":
+        value = portfolio_summary(db, user_id)
+        return (f"Lãi/lỗ hiện tại: **{vnd(value.total_pl)}**.\n"
+                f"- Đã thực hiện: {vnd(value.realized_pl)}\n"
+                f"- Chưa thực hiện: {vnd(value.unrealized_pl)}")
     if intent == "portfolio":
         if any(PERIOD.search(message.replace("hom nay", "")) or DAY.search(message) or MONTH.search(message)
                for message in filters):

@@ -32,4 +32,6 @@ Giữ `GOLDWISE_AI_MODE=portfolio`. Chỉ thêm hai biến `GOLDWISE_OLLAMA_ACCE
 
 Thử lần lượt tra cứu tài sản, hội thoại ghi mua nhiều lượt, xem lại và xác nhận. Dừng Ollama, kiểm tra trợ lý vẫn tra cứu được và giao diện báo AI Offline sau lần làm mới trạng thái. Khởi động lại Ollama và kiểm tra AI Online. Xóa hai biến bên Render để quay về chế độ cơ bản.
 
-Backend giữ truy vấn danh mục và nhật ký trong FastAPI, và chỉ gửi nội dung chat cần trích xuất giao dịch tới Ollama. Kiểm tra sức khỏe được lưu 15 giây trên Render, giao diện làm mới sau mỗi 30 giây khi mở. Thời gian chờ đọc/kết nối HTTPS cho chat là 15 giây. Model đang được giới hạn ở 1.7B cho đợt thử này.
+Backend giữ truy vấn danh mục, tên tài khoản và nhật ký trong FastAPI. Ollama nhận tối đa tám câu người dùng đã nhập để trích xuất bản nháp hoặc chọn ý định và bộ lọc có cấu trúc. Số liệu và giá vàng do backend tính và trình bày. Kỳ quá khứ chỉ báo cáo lãi/lỗ đã thực hiện từ giao dịch bán. Khi model không phản hồi, các truy vấn nhận diện được và biểu mẫu giao dịch vẫn hoạt động.
+
+“AI đã kết nối” phản ánh kiểm tra gateway và model có sẵn. “AI Online · đã phản hồi” cho biết worker đã nhận suy luận Ollama hợp lệ trong năm phút gần nhất. Log Render ghi sự kiện thành công hoặc chuyển về chế độ cơ bản, không ghi prompt hay thông tin xác thực. Kiểm tra sức khỏe được lưu 15 giây trên Render, giao diện làm mới sau mỗi 30 giây khi mở. Thời gian chờ đọc/kết nối HTTPS cho chat là 15 giây. Model đang được giới hạn ở 1.7B cho đợt thử này.

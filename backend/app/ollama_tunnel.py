@@ -10,6 +10,7 @@ HOST = "ollama-goldwise.levanquang.com"
 MODEL = "qwen3:1.7b"
 MAX_REPLY = 32768
 _health: tuple[float, bool] = (0, False)
+_inference_until = 0.0
 
 
 def credentials() -> tuple[str, str] | None:
@@ -62,6 +63,16 @@ def chat(payload: dict, access: tuple[str, str]) -> dict:
     return _request("/api/chat", payload, access, 15)
 
 
+def inference_verified() -> bool:
+    return monotonic() < _inference_until
+
+
+def mark_inference() -> None:
+    global _inference_until
+    _inference_until = monotonic() + 300
+
+
 def mark_offline() -> None:
-    global _health
+    global _health, _inference_until
+    _inference_until = 0.0
     _health = (monotonic() + 15, False)

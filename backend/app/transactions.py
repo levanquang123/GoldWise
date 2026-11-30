@@ -108,11 +108,11 @@ def owned_by(user_id: UUID):
     return transactions.c.user_id == user_id
 
 
-def positions(db: Session, user_id: UUID) -> dict[UUID, Position]:
-    rows = db.execute(
-        select(*transaction_fields).where(owned_by(user_id))
-        .order_by(transactions.c.transaction_date, transactions.c.id),
-    )
+def positions(db: Session, user_id: UUID, *, through: date | None = None) -> dict[UUID, Position]:
+    statement = select(*transaction_fields).where(owned_by(user_id))
+    if through is not None:
+        statement = statement.where(transactions.c.transaction_date <= through)
+    rows = db.execute(statement.order_by(transactions.c.transaction_date, transactions.c.id))
     return replay(rows)
 
 
