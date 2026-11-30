@@ -65,7 +65,7 @@ set "VITE_API_BASE_URL=http://127.0.0.1:8000"
 npm --prefix frontend run dev
 ```
 
-Mở `http://127.0.0.1:5173`, đăng nhập rồi chọn **Tổng quan → Trợ lý GoldWise**. Giao dịch đã xác nhận được lưu vào tài khoản trong Supabase theo cấu hình backend. Để chạy ca kiểm thử với Ollama thật và tài khoản thử trong transaction hoàn tác, đặt `GOLDWISE_TEST_OLLAMA=1` rồi chạy `.venv\Scripts\python.exe -X utf8 -m unittest backend.tests.test_portfolio_assistant -v`.
+Mở `http://127.0.0.1:5173`, đăng nhập rồi chọn nút **Trợ lý GoldWise** ở góc dưới bên phải. Giao dịch đã xác nhận được lưu vào tài khoản trong Supabase theo cấu hình backend. Để chạy ca kiểm thử với Ollama thật và tài khoản thử trong transaction hoàn tác, đặt `GOLDWISE_TEST_OLLAMA=1` rồi chạy `.venv\Scripts\python.exe -X utf8 -m unittest backend.tests.test_portfolio_assistant -v`.
 
 #### Bật Gemini trên production
 

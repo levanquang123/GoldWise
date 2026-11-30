@@ -392,7 +392,7 @@ function QuickPortfolio({ overviewRevision, onAccount, onExpired }: {
   overviewRevision: number; onAccount: () => void; onExpired: () => void
 }) {
   const [summary, setSummary] = useState<{ user: User; products: Product[]; portfolio: Portfolio }>()
-  const [draft, setDraft] = useState<TradeType | 'sentence' | 'chat'>()
+  const [draft, setDraft] = useState<TradeType | 'sentence'>()
   const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -466,15 +466,11 @@ function QuickPortfolio({ overviewRevision, onAccount, onExpired }: {
       <button type="button" disabled={loading || !summary?.products.length} onClick={() => { setSaved(false); setDraft('BUY') }}>Ghi mua</button>
       <button type="button" className="secondary" disabled={loading || !summary?.products.length} onClick={() => { setSaved(false); setDraft('SELL') }}>Ghi bán</button>
       <button type="button" className="secondary" disabled={loading || !summary?.products.length} onClick={() => { setSaved(false); setDraft('sentence') }}>Ghi bằng câu</button>
-      <button type="button" className="secondary" disabled={loading || !summary} onClick={() => { setSaved(false); setDraft('chat') }}>Trợ lý GoldWise</button>
     </div>}
     {draft && summary && <section className="quick-trade" aria-labelledby="quick-trade-title">
-      <h3 id="quick-trade-title">{draft === 'chat' ? 'Trợ lý GoldWise' : 'Ghi giao dịch'}</h3>
+      <h3 id="quick-trade-title">Ghi giao dịch</h3>
       {draft === 'sentence' ? <TradeSentence products={summary.products} busy={busy}
         onSave={body => void save(body)} onCancel={() => { setDraft(undefined); setSaveError('') }} />
-        : draft === 'chat' ? <TradeChat key={summary.user.id} accountId={summary.user.id} products={summary.products} busy={busy}
-          onSave={body => void save(body)} onChanged={refresh} onExpired={onExpired}
-          onCancel={() => { setDraft(undefined); setSaveError('') }} />
         : <TradeForm editing={null} products={summary.products} initialTrade={draft} busy={busy}
           onSave={body => void save(body)} onCancel={() => { setDraft(undefined); setSaveError('') }} />}
       {saveError && <p role="alert" className="error">{saveError}</p>}
@@ -482,7 +478,79 @@ function QuickPortfolio({ overviewRevision, onAccount, onExpired }: {
   </section>
 }
 
-function Dashboard({ onEnd, showTrades }: { onEnd: (expired?: boolean) => void; showTrades: boolean }) {
+function FloatingAssistant({ onChanged, onExpired }: { onChanged: () => void; onExpired: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [data, setData] = useState<{ user: User; products: Product[] }>()
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const [saving, setSaving] = useState(false)
+  const launcher = useRef<HTMLButtonElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+
+  useEffect(() => {
+    if (open) heading.current?.focus()
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const controller = new AbortController()
+    const { signal } = controller
+    void Promise.all([
+      api<User>('/auth/me', { session: true, signal }),
+      api<Product[]>('/market/products', { signal }),
+    ]).then(([user, products]) => {
+      if (!signal.aborted) setData({ user, products })
+    }).catch(failure => {
+      if (signal.aborted) return
+      if (failure instanceof ApiError && failure.status === 401) onExpired()
+      else setError(errorMessage(failure))
+    })
+    return () => controller.abort()
+  }, [open, attempt, onExpired])
+
+  function close() {
+    setOpen(false)
+    setData(undefined)
+    setError('')
+    launcher.current?.focus()
+  }
+
+  async function save(body: object) {
+    if (!data || saving) return
+    setSaving(true)
+    setError('')
+    try {
+      await api('/transactions', { session: true, accountId: data.user.id, method: 'POST', body })
+      onChanged()
+      close()
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) onExpired()
+      else setError(errorMessage(failure))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return <aside className="assistant-widget">
+    {open && <section id="assistant-panel" className="card assistant-panel" role="dialog" aria-labelledby="assistant-heading">
+      <h2 id="assistant-heading" ref={heading} tabIndex={-1}>Trợ lý GoldWise</h2>
+      {error && <p className="error" role="alert">{error} {!data && <button type="button" className="secondary"
+        onClick={() => { setError(''); setAttempt(value => value + 1) }}>Thử lại</button>}</p>}
+      {data ? <TradeChat accountId={data.user.id} products={data.products} busy={saving} onSave={body => void save(body)}
+        onChanged={onChanged} onExpired={onExpired} onCancel={close} />
+        : !error && <p role="status">Đang mở trợ lý…</p>}
+    </section>}
+    <button ref={launcher} type="button" className="assistant-launcher" title={open ? 'Đóng trợ lý' : 'Trợ lý GoldWise'}
+      aria-label={open ? 'Đóng trợ lý' : 'Mở Trợ lý GoldWise'} aria-expanded={open} aria-controls={open ? 'assistant-panel' : undefined}
+      disabled={saving} onClick={() => { if (open) close(); else setOpen(true) }}>
+      {open ? <span aria-hidden="true">×</span> : <span className="assistant-launcher-icon" aria-hidden="true" />}
+    </button>
+  </aside>
+}
+
+function Dashboard({ onEnd, showTrades, assistantRevision }: {
+  onEnd: (expired?: boolean) => void; showTrades: boolean; assistantRevision: number
+}) {
   const [user, setUser] = useState<User>()
   const [products, setProducts] = useState<Product[]>([])
   const [portfolio, setPortfolio] = useState<Portfolio>()
@@ -524,7 +592,7 @@ function Dashboard({ onEnd, showTrades }: { onEnd: (expired?: boolean) => void; 
       else setLoadError(errorMessage(error))
     }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [filters, offset, revision, onEnd])
+  }, [filters, offset, revision, assistantRevision, onEnd])
 
   async function changeTrade(method: 'POST' | 'PUT' | 'DELETE', body?: object, id?: number) {
     if (!user) return
@@ -648,6 +716,7 @@ function Dashboard({ onEnd, showTrades }: { onEnd: (expired?: boolean) => void; 
 function App() {
   const [session, setSession] = useState<'checking' | 'signed-in' | 'signed-out' | 'expired' | 'unavailable'>('checking')
   const [sessionCheck, setSessionCheck] = useState(0)
+  const [assistantRevision, setAssistantRevision] = useState(0)
   const [page, setPage] = useState<'overview' | 'account' | 'trades' | 'market' | 'forecast' | 'evaluation'>('overview')
   const signedIn = session === 'signed-in'
   const privatePage = page === 'account' || page === 'trades'
@@ -693,13 +762,13 @@ function App() {
     <main className={signingIn ? 'account-main' : undefined}>
       {session === 'expired' && privatePage && <p className="notice" role="status">Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.</p>}
       {page === 'overview' && <Overview accountPanel={signedIn ? revision => (
-        <QuickPortfolio overviewRevision={revision} onAccount={openAccount} onExpired={overviewExpired} />
+        <QuickPortfolio overviewRevision={revision + assistantRevision} onAccount={openAccount} onExpired={overviewExpired} />
       ) : undefined}
         onMarket={() => setPage('market')} onForecast={() => setPage('forecast')} onAccount={openAccount} />}
       {page === 'market' && <Market />}
       {page === 'forecast' && <ForecastPage />}
       {page === 'evaluation' && <EvaluationPage />}
-      {privatePage && (signedIn ? <Dashboard onEnd={end} showTrades={page === 'trades'} />
+      {privatePage && (signedIn ? <Dashboard onEnd={end} showTrades={page === 'trades'} assistantRevision={assistantRevision} />
         : session === 'checking' ? <p role="status">Đang kiểm tra phiên đăng nhập…</p>
         : session === 'unavailable' ? <section className="card">
           <p role="alert">Chưa kiểm tra được phiên đăng nhập.</p>
@@ -707,6 +776,7 @@ function App() {
         </section>
         : <AccountForm onLogin={() => setSession('signed-in')} />)}
     </main>
+    {signedIn && <FloatingAssistant onExpired={overviewExpired} onChanged={() => setAssistantRevision(value => value + 1)} />}
   </>
 }
 

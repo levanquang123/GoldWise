@@ -61,6 +61,13 @@ button.account-link { background: transparent; color: #152035; padding: .4rem; f
 .sentence-draft h4 { margin: 0 0 .4rem; }
 .sentence-draft ul { padding-left: 1.9rem; }
 .chat-controls { margin-top: .9rem; }
+.assistant-widget { position: fixed; z-index: 30; right: max(1rem, env(safe-area-inset-right)); bottom: max(1rem, env(safe-area-inset-bottom)); }
+.assistant-launcher { display: grid; place-items: center; width: 3.25rem; height: 3.25rem; padding: 0; border-radius: 50%; font-size: 1.75rem; line-height: 1; box-shadow: 0 .3rem 1.2rem #17243e38; }
+.assistant-launcher-icon { position: relative; width: 1.3rem; height: 1rem; border: 2px solid currentColor; border-radius: .35rem; }
+.assistant-launcher-icon::after { content: ""; position: absolute; bottom: -.3rem; left: .15rem; width: .33rem; height: .33rem; border-left: 2px solid currentColor; transform: skewY(-40deg); }
+.assistant-panel { position: absolute; bottom: calc(100% + .75rem); right: 0; width: min(26rem, calc(100vw - 2rem)); box-sizing: border-box; max-height: calc(100dvh - 6rem); margin: 0; overflow-y: auto; }
+.assistant-panel h2 { margin-top: 0; }
+.assistant-panel .chat-turns { max-height: min(16rem, 45dvh); }
 .chat-turns li, .chat-review { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-turns { position: relative; display: grid; gap: .6rem; list-style: none; padding: 0; max-height: 20rem; overflow-y: auto; }
 .chat-turns li { width: fit-content; max-width: min(90%, 38rem); padding: .6rem .8rem; border-radius: .6rem; background: #f0f3f8; }
