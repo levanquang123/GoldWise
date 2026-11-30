@@ -62,8 +62,10 @@ def classify(messages: list[str], access: tuple[str, str]) -> Dialogue:
         intent = Dialogue.model_validate_json(reply["message"]["content"])
         if intent.intent in {"greeting", "thanks", "identity", "market", "clarify", "other"}:
             return intent.model_copy(update={"period": "all", "direction": "both"})
+        last = normalized(messages[-1])
+        if explicit_period := next((key for key, text in PERIODS.items() if text and text in last), None):
+            intent = intent.model_copy(update={"period": explicit_period})
         if intent.intent == "profit" and intent.period == "today":
-            last = normalized(messages[-1])
             if not any(term in last for term in ("da thuc hien", "da chot", "tu giao dich ban")):
                 return intent.model_copy(update={"period": "all"})
         return intent

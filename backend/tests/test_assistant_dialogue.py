@@ -12,9 +12,9 @@ from backend.app.trade_chat_amounts import confirmed_amounts
 
 class AssistantDialogueTests(TestCase):
     def test_model_receives_history_and_backend_resolves_scoped_period(self):
-        messages = ["Nay tui lời nhiêu rùi?", "Thế còn tháng trước?"]
+        messages = ["Nay tui lời nhiêu rùi?", "the con thang truoc?"]
         response = {"done_reason": "stop", "message": {"content": json.dumps({
-            "intent": "profit", "period": "last_month", "direction": "both",
+            "intent": "profit", "period": "all", "direction": "both",
         })}}
         owner = uuid4()
         db = Mock()
