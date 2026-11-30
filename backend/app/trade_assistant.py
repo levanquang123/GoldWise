@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from sqlalchemy import select, text
 
+from backend.app import ollama_tunnel
 from backend.app.assistant_actions import hosted_portfolio_enabled, ollama_enabled, owned_transaction, router as actions_router
 from backend.app.assistant_queries import explicit_intent, read_request, answer_query
 from backend.app.auth import CurrentUser
@@ -33,7 +34,7 @@ ACTION = re.compile(r"^(?:toi muon |giup toi )?(sua|chinh sua|huy|xoa|bo) giao d
 ACTION_PREFIX = re.compile(r"^(?:toi muon |giup toi )?(?:sua|chinh sua|huy|xoa|bo) giao dich\b")
 IDENTIFIERS = re.compile(r"\S+@\S+|https?://|\b(sdt|cccd|cmnd|so tai khoan|so dien thoai)\b")
 MODEL = "gemini-3.1-flash-lite"
-OLLAMA_MODEL = "qwen3:1.7b"
+OLLAMA_MODEL = ollama_tunnel.MODEL
 OLLAMA_SLOT = BoundedSemaphore(1)
 INTRO = "Tôi hỗ trợ ghi giao dịch vàng đã thực hiện. Bạn có thể bắt đầu bằng câu như: Hôm qua tôi mua 2 chỉ SJC."
 SYSTEM_INSTRUCTION = """
@@ -103,6 +104,7 @@ class ChatReply(BaseModel):
     target: Transaction | None = None
     operation: Literal["update", "delete"] | None = None
     reset_context: bool = False
+    ai_online: bool | None = None
 
 
 QUESTIONS = (
@@ -168,7 +170,7 @@ def extract(key: str, messages: list[str], today: date) -> Extraction:
         raise HTTPException(503, "Trợ lý đang bận. Hãy thử lại hoặc dùng Ghi mua/Ghi bán.") from None
 
 
-def extract_ollama(messages: list[str], today: date) -> Extraction:
+def extract_ollama(messages: list[str], today: date, access: tuple[str, str] | None = None) -> Extraction:
     payload = {
         "model": OLLAMA_MODEL,
         "think": False,
@@ -184,8 +186,11 @@ def extract_ollama(messages: list[str], today: date) -> Extraction:
     request = Request("http://127.0.0.1:11435/api/chat", data=json.dumps(payload).encode(),
                       headers={"Content-Type": "application/json"})
     try:
-        with urlopen(request, timeout=40) as response:
-            result = json.loads(response.read(32_768))
+        if access:
+            result = ollama_tunnel.chat(payload, access)
+        else:
+            with urlopen(request, timeout=40) as response:
+                result = json.loads(response.read(32_768))
         if not isinstance(result, dict) or result.get("done_reason") != "stop":
             raise ValueError("incomplete structured output")
         return Extraction.model_validate_json(result["message"]["content"])
@@ -198,7 +203,10 @@ def availability(_: CurrentUser, response: Response) -> dict[str, str | bool | N
     response.headers["Cache-Control"] = "no-store"
     provider = ("ollama" if ollama_enabled() else "portfolio" if hosted_portfolio_enabled()
                 else "gemini" if configured_key() else None)
-    return {"enabled": provider is not None, "provider": provider}
+    state = {"enabled": provider is not None, "provider": provider}
+    if access := ollama_tunnel.credentials():
+        state["ai_online"] = ollama_tunnel.online(access)
+    return state
 
 
 @router.post("")
@@ -206,6 +214,7 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
     response.headers["Cache-Control"] = "no-store"
     messages = body.messages
     local = ollama_enabled()
+    access = ollama_tunnel.credentials()
     portfolio = local or hosted_portfolio_enabled()
     if not portfolio and not stays_in_scope(messages):
         return ChatReply(reply=INTRO, accepted=False)
@@ -234,7 +243,7 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
             return ChatReply(reply="Hãy cho biết mã giao dịch, ví dụ sửa giao dịch #123. Bạn có thể hỏi lịch sử để tìm mã.")
         if request := read_request(messages):
             return ChatReply(reply=answer_query(db, user_id, request, today))
-        if not local:
+        if not local and not access:
             return ChatReply(reply=("Bạn có thể hỏi về tài sản, giá vốn, lịch sử và thống kê. "
                                     "Để ghi giao dịch mới, hãy mở biểu mẫu Ghi mua hoặc Ghi bán. "
                                     "Để sửa hoặc hủy, hãy nhập mã từ lịch sử."), accepted=False)
@@ -245,7 +254,25 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
                 break
         if not stays_in_scope(messages):
             return ChatReply(reply=LOCAL_INTRO, accepted=False)
-    if local:
+    if access:
+        if not ollama_tunnel.online(access):
+            return ChatReply(reply="AI đang offline. Bạn vẫn có thể hỏi về tài sản hoặc tạo bản nháp mua/bán.",
+                             accepted=False, ai_online=False)
+        if not OLLAMA_SLOT.acquire(blocking=False):
+            return ChatReply(reply="AI đang xử lý một yêu cầu. Bạn có thể thử lại hoặc tạo bản nháp mua/bán.",
+                             accepted=False)
+        try:
+            reserve_quota(db, user_id)
+            result = extract_ollama(messages, today, access)
+        except HTTPException as error:
+            if error.status_code != 503:
+                raise
+            ollama_tunnel.mark_offline()
+            return ChatReply(reply="AI chưa trả lời kịp. Tra cứu và tạo bản nháp mua/bán vẫn dùng được.",
+                             accepted=False, ai_online=False)
+        finally:
+            OLLAMA_SLOT.release()
+    elif local:
         if not OLLAMA_SLOT.acquire(blocking=False):
             raise HTTPException(429, "Ollama đang xử lý một tin nhắn. Hãy thử lại sau.")
         try:
@@ -256,7 +283,7 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
         reserve_quota(db, user_id)
         result = extract(key, messages, today)
     if result.intent != "trade":
-        return ChatReply(reply=LOCAL_INTRO if local else INTRO, accepted=False)
+        return ChatReply(reply=LOCAL_INTRO if local or access else INTRO, accepted=False)
     if result.product == "unsupported":
         return ChatReply(reply="Hiện tôi chỉ tạo bản nháp cho vàng miếng SJC tại TP.HCM.")
     result.unit_price, result.fee = confirmed_amounts(messages, result.quantity, result.unit)

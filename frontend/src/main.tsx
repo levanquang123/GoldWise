@@ -199,6 +199,7 @@ function TradeChat({ accountId, products, busy, onSave, onChanged, onCancel, onE
 }) {
   type Provider = 'ollama' | 'portfolio' | 'gemini'
   const [provider, setProvider] = useState<Provider | null>()
+  const [aiOnline, setAiOnline] = useState<boolean>()
   const [newTrade, setNewTrade] = useState<TradeType>()
   const [messages, setMessages] = useState<string[]>([])
   const [turns, setTurns] = useState<{ role: 'user' | 'assistant'; text: string }[]>([])
@@ -212,10 +213,22 @@ function TradeChat({ accountId, products, busy, onSave, onChanged, onCancel, onE
 
   useEffect(() => {
     const controller = new AbortController()
-    void api<{ provider: Provider | null }>('/trade-assistant/availability', { session: true, signal: controller.signal })
-      .then(result => { if (!controller.signal.aborted) setProvider(result.provider) })
-      .catch(() => { if (!controller.signal.aborted) setProvider(null) })
-    return () => controller.abort()
+    const check = () => void api<{ provider: Provider | null; ai_online?: boolean }>('/trade-assistant/availability', {
+      session: true, signal: controller.signal,
+    }).then(result => {
+      if (!controller.signal.aborted) {
+        setProvider(result.provider)
+        setAiOnline(result.ai_online)
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted) {
+        setProvider(previous => previous ?? null)
+        setAiOnline(previous => previous === undefined ? undefined : false)
+      }
+    })
+    check()
+    const timer = window.setInterval(check, 30_000)
+    return () => { window.clearInterval(timer); controller.abort() }
   }, [])
 
   useEffect(() => {
@@ -242,10 +255,11 @@ function TradeChat({ accountId, products, busy, onSave, onChanged, onCancel, onE
       const nextMessages = [...messages.slice(-7), message]
       const result = await api<{
         reply: string; draft: AssistantDraft | null; accepted: boolean; reset_context: boolean
-        target: Trade | null; operation: 'update' | 'delete' | null
+        target: Trade | null; operation: 'update' | 'delete' | null; ai_online?: boolean | null
       }>('/trade-assistant', {
         method: 'POST', session: true, accountId, body: { messages: nextMessages },
       })
+      if (typeof result.ai_online === 'boolean') setAiOnline(result.ai_online)
       if (result.accepted) {
         setMessages(result.reset_context ? [] : nextMessages)
         setTarget(result.target && result.operation ? { value: result.target, operation: result.operation } : undefined)
@@ -326,6 +340,7 @@ function TradeChat({ accountId, products, busy, onSave, onChanged, onCancel, onE
     {provider === undefined ? <p role="status">Đang kiểm tra trợ lý…</p>
       : provider === null ? <p role="status">Trợ lý AI chưa khả dụng. Bạn có thể ghi giao dịch bằng form.</p>
       : <>
+        {aiOnline !== undefined && <p role="status">{aiOnline ? 'AI Online' : 'AI Offline · vẫn tra cứu được'}</p>}
         <ol ref={conversation} className="chat-turns" aria-label="Cuộc trò chuyện" aria-live="polite">
           <li className="assistant"><strong>Trợ lý GoldWise</strong> {provider === 'gemini'
             ? 'Bạn đã mua hay bán vàng? Hãy kể về một giao dịch bạn muốn ghi.'
@@ -363,8 +378,8 @@ function TradeChat({ accountId, products, busy, onSave, onChanged, onCancel, onE
             {draft && <>
               <h4>Bản nháp giao dịch</h4>
               <TradeForm key={draft.revision} products={products} editing={null} sentenceDraft={draft.value}
-                busy={busy} confirmDisabled={actionDisabled} reviewOnly={provider === 'ollama'}
-                onSave={provider === 'ollama' ? body => void preview(body) : onSave} />
+                busy={busy} confirmDisabled={actionDisabled} reviewOnly={provider !== 'gemini'}
+                onSave={provider !== 'gemini' ? body => void preview(body) : onSave} />
             </>}
             {target?.operation === 'update' && <>
               <h4>Sửa giao dịch #{target.value.id}</h4>
