@@ -3,6 +3,7 @@
 import hashlib
 import json
 from decimal import Decimal
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -11,7 +12,7 @@ from xgboost import XGBRegressor
 from ml.src.prepare import FEATURE_COLUMNS, LINEAR_FEATURE_COLUMNS, ROOT, make_samples
 
 
-def forecast_saved_models(closes, models) -> dict[str, Decimal]:
+def forecast_saved_models(closes, models, *, artifact_root: Path = ROOT) -> dict[str, Decimal]:
     history = pd.DataFrame(
         [(row.business_date, float(row.buy_price), float(row.sell_price)) for row in closes],
         columns=["observation_date", "buy", "sell"],
@@ -24,7 +25,7 @@ def forecast_saved_models(closes, models) -> dict[str, Decimal]:
         config = model.feature_config
         if tuple(config["features"]) != columns:
             raise ValueError(f"Feature order differs for {name}")
-        path = ROOT / model.artifact_path
+        path = artifact_root / model.artifact_path
         contents = path.read_bytes()
         if hashlib.sha256(contents).hexdigest() != config["artifact_sha256"]:
             raise ValueError(f"Artifact SHA-256 differs for {name}")

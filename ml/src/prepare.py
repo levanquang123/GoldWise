@@ -15,6 +15,10 @@ FEATURE_COLUMNS = (
     "buy_ma_7", "buy_ma_14", "buy_ma_30", "buy_return_1", "buy_return_7", "buy_volatility_7",
 )
 LINEAR_FEATURE_COLUMNS = tuple(name for name in FEATURE_COLUMNS if name != "sell")
+RELATIVE_FEATURE_COLUMNS = (
+    "spread_fraction", "buy_return_1", "buy_return_7", "buy_return_3", "buy_volatility_7",
+    "gap_to_ma_7", "gap_to_ma_14", "gap_to_ma_30",
+)
 
 
 def source_history() -> pd.DataFrame:
@@ -50,6 +54,15 @@ def make_samples(history: pd.DataFrame) -> pd.DataFrame:
 
     result["target_date"] = result["observation_date"].shift(-1)
     result["target_buy"] = buy.shift(-1)
+    return result
+
+
+def make_relative_samples(history: pd.DataFrame) -> pd.DataFrame:
+    result = make_samples(history)
+    result["spread_fraction"] = result.spread / result.buy
+    result["buy_return_3"] = result.buy.pct_change(3)
+    for lag in (7, 14, 30):
+        result[f"gap_to_ma_{lag}"] = result.buy / result[f"buy_ma_{lag}"] - 1
     return result
 
 

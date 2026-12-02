@@ -894,7 +894,7 @@ function App() {
       ) : undefined}
         onMarket={() => setPage('market')} onForecast={() => setPage('forecast')} onAccount={openAccount} />}
       {page === 'market' && <Market />}
-      {page === 'forecast' && <ForecastPage />}
+      {page === 'forecast' && <ForecastPage signedIn={signedIn} />}
       {page === 'evaluation' && <EvaluationPage />}
       {privatePage && (signedIn ? <Dashboard onEnd={end} showTrades={page === 'trades'} assistantRevision={assistantRevision} />
         : session === 'checking' ? <p role="status">Đang kiểm tra phiên đăng nhập…</p>

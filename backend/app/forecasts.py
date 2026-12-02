@@ -1,9 +1,10 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from os import getenv
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -12,7 +13,7 @@ from backend.app.auth import CurrentUser
 from backend.app.database import DBSession
 from backend.app.ledger import GRAMS_PER_UNIT
 from backend.app.market import SJC_PRODUCT, domestic_status, latest_domestic
-from backend.app.tables import market_prices, ml_models, predictions, products
+from backend.app.tables import market_prices, ml_models, predictions, products, shadow_forecasts
 from backend.app.transactions import money, positions
 
 router = APIRouter(tags=["Dự báo"])
@@ -43,6 +44,15 @@ class Impact(BaseModel):
     current_buy: Decimal | None = None
     current_quote_observed_at: datetime | None = None
     value_change: Decimal | None = None
+
+
+class ShadowForecast(BaseModel):
+    policy: str
+    target_date: date
+    base_date: date
+    issued_at: datetime
+    naive_price: Decimal
+    candidate_price: Decimal
 
 
 def history(db: Session, now: datetime, limit: int, *, active_only: bool = False,
@@ -86,6 +96,24 @@ def latest_forecast(db: DBSession) -> Forecast | None:
 @router.get("/forecasts/history")
 def forecast_history(db: DBSession, limit: Annotated[int, Query(ge=1, le=100)] = 20) -> list[Forecast]:
     return history(db, datetime.now(timezone.utc), limit)
+
+
+@router.get("/forecasts/shadow", include_in_schema=False)
+def forecast_shadow(user_id: CurrentUser, db: DBSession, response: Response) -> list[ShadowForecast]:
+    try:
+        owner_id = UUID(getenv("FORECAST_SHADOW_OWNER_ID", ""))
+    except ValueError:
+        owner_id = None
+    if user_id != owner_id:
+        raise HTTPException(404, "Không tìm thấy.", headers={"Cache-Control": "private, no-store"})
+    response.headers["Cache-Control"] = "private, no-store"
+    trial = shadow_forecasts.c
+    query = (select(trial.policy, trial.target_date, market_prices.c.business_date.label("base_date"),
+                    trial.issued_at, trial.naive_price, trial.candidate_price)
+             .select_from(shadow_forecasts.join(market_prices, trial.base_price_id == market_prices.c.id))
+             .where(trial.issued_at <= datetime.now(timezone.utc))
+             .order_by(trial.target_date.desc(), trial.issued_at.desc()).limit(10))
+    return [ShadowForecast.model_validate(row) for row in db.execute(query).mappings()]
 
 
 @router.get("/portfolio/forecast-impact")

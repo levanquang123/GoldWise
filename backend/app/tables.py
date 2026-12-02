@@ -87,3 +87,16 @@ predictions = Table(
     Column("target_at", DateTime(timezone=True)),
     Column("actual_price_id", BigInteger),
 )
+shadow_forecasts = Table(
+    "shadow_forecasts", metadata,
+    Column("policy", Text, primary_key=True),
+    Column("product_id", Uuid, primary_key=True),
+    Column("target_date", Date, primary_key=True),
+    Column("target_at", DateTime(timezone=True)),
+    Column("cutoff_at", DateTime(timezone=True)),
+    Column("issued_at", DateTime(timezone=True)),
+    Column("input_available_at", DateTime(timezone=True)),
+    Column("base_price_id", BigInteger),
+    Column("naive_price", Numeric(20, 2)),
+    Column("candidate_price", Numeric(20, 2)),
+)
