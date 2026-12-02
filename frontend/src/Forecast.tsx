@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { api, apiUrl, errorMessage, type DecimalValue } from './api'
+import { IGoldAttribution } from './IGoldAttribution'
 
 export type ForecastRecord = {
   id: number; product_id: string; model_name: string; version: string; source: string; base_date: string
@@ -32,7 +33,7 @@ const names: Record<string, string> = { naive: 'Naive', linear: 'Hồi quy tuy�
 const ForecastHistoryChart = lazy(() => import('./ForecastHistoryChart'))
 const showBacktestChart = (import.meta.env.VITE_SHOW_BACKTEST_CHART ?? String(import.meta.env.DEV)) === 'true'
 export const statusLabels: Record<ForecastRecord['status'], string> = {
-  active: 'Đang hiệu lực', awaiting_actual: 'Chờ giá chốt', settled: 'Đã có giá chốt',
+  active: 'Trong ngày dự báo', awaiting_actual: 'Chờ giá chốt thực tế', settled: 'Đã có giá chốt thực tế',
 }
 
 export function ForecastPage() {
@@ -70,7 +71,7 @@ export function ForecastPage() {
 
   return <>
     <header className="workspace-title">
-      <div><h1>Dự báo giá SJC</h1><p>Vàng miếng SJC 1L/10L/1KG · TP. Hồ Chí Minh</p></div>
+      <div><h1>Dự báo giá SJC</h1><p>Giá cửa hàng mua vào vàng miếng SJC tại TP. Hồ Chí Minh, tính theo đồng/lượng.</p></div>
       <button type="button" className="secondary" disabled={loading} onClick={() => setRevision(value => value + 1)}>Làm mới</button>
     </header>
     {loading && <p role="status">Đang tải dự báo…</p>}
@@ -79,16 +80,18 @@ export function ForecastPage() {
       <h2>Dự báo chính mới nhất</h2>
       {latest ? <>
         <div className="metrics forecast-metrics">
-          <div><span>Giá SJC mua vào dự báo</span><strong>{number.format(latest.predicted_price)} ₫/lượng</strong></div>
-          <div><span>Kỳ mục tiêu</span><strong>{day(latest.target_date)}</strong></div>
-          <div><span>Trạng thái</span><strong>{statusLabels[latest.status]}</strong></div>
+          <div><span>Dự báo giá chốt ngày {day(latest.target_date)}</span><strong>{number.format(latest.predicted_price)} ₫/lượng</strong></div>
+          {latest.actual_price !== null && <div><span>Giá chốt thực tế</span><strong>{number.format(latest.actual_price)} ₫/lượng</strong></div>}
         </div>
-        <p>{names[latest.model_name] ?? latest.model_name} · Giá chốt iGold {day(latest.base_date)} · {number.format(latest.base_price)} ₫/lượng</p>
-        <p>Phát hành {timestamp(latest.issued_at)} · Mốc chốt {timestamp(latest.target_at)} (giờ Việt Nam)</p>
+        {latest.actual_price === null && <p>{statusLabels[latest.status]}</p>}
+        <p>{latest.model_name === 'naive' ? 'Phương pháp Naive lấy giá mua vào chốt ngày gần nhất làm dự báo.' : `Phương pháp ${names[latest.model_name] ?? latest.model_name}.`}</p>
+        <p>Giá mua vào dùng làm đầu vào ngày {day(latest.base_date)} là {number.format(latest.base_price)} ₫/lượng.</p>
+        <p>Phát hành lúc {timestamp(latest.issued_at)} (giờ Việt Nam).</p>
+        <IGoldAttribution forecast />
       </> : <p>Chưa có dự báo được phát hành.</p>}
     </section>}
-    {!loading && !error && comparisons.length > 0 && <section className="card">
-      <h2>Mô hình ML cùng kỳ</h2>
+    {!loading && !error && latest && comparisons.length > 0 && <section className="card">
+      <h2>Dự báo từ các mô hình khác cho ngày {day(latest.target_date)}</h2>
       <div className="metrics forecast-metrics">
         {comparisons.map(row => <div key={row.id}>
           <span>{names[row.model_name] ?? row.model_name}</span>
@@ -98,13 +101,15 @@ export function ForecastPage() {
       </div>
     </section>}
     {!loading && !error && history.length > 0 && <section className="card">
-      <h2>Lịch sử phát hành</h2>
+      <h2>Đối chiếu dự báo với giá chốt thực tế</h2>
       <Suspense fallback={<p role="status">Đang tải biểu đồ đối chiếu…</p>}>
         <ForecastHistoryChart history={history} modelLabels={names} />
       </Suspense>
-      <div className="table-scroll">
+      <details className="forecast-table">
+        <summary>Xem bảng dự báo đã phát hành</summary>
+        <div className="table-scroll">
         <table>
-          <thead><tr><th>Kỳ mục tiêu</th><th>Phương pháp</th><th>Phát hành</th><th>Dự báo (₫/lượng)</th><th>Giá chốt (₫/lượng)</th><th>Sai số tuyệt đối (₫/lượng)</th><th>Trạng thái</th></tr></thead>
+          <thead><tr><th>Ngày dự báo</th><th>Phương pháp</th><th>Phát hành</th><th>Dự báo (₫/lượng)</th><th>Giá chốt thực tế (₫/lượng)</th><th>Chênh lệch tuyệt đối (₫/lượng)</th><th>Trạng thái</th></tr></thead>
           <tbody>{history.map(row => <tr key={row.id}>
             <td>{day(row.target_date)}</td><td>{names[row.model_name] ?? row.model_name}</td><td>{timestamp(row.issued_at)}</td>
             <td>{number.format(row.predicted_price)}</td><td>{row.actual_price === null ? '—' : number.format(row.actual_price)}</td>
@@ -112,7 +117,8 @@ export function ForecastPage() {
             <td>{statusLabels[row.status]}</td>
           </tr>)}</tbody>
         </table>
-      </div>
+        </div>
+      </details>
     </section>}
   </>
 }
@@ -153,8 +159,9 @@ export function EvaluationPage() {
     {!loading && !error && !models.length && <p>Chưa có kết quả đánh giá.</p>}
     {!loading && !error && models.length > 0 && <section className="card">
       <h2>Kết quả backtest</h2>
+      <IGoldAttribution />
       <p>{models[0].sample_count} kỳ kiểm thử · {day(models[0].test_start)}–{day(models[0].test_end)}</p>
-      {selected && <p>{names[selected.model_name] ?? selected.model_name} được chọn theo MAE thấp nhất trên tập validation.</p>}
+      {selected && <p>GoldWise dùng {names[selected.model_name] ?? selected.model_name} làm dự báo chính vì phương pháp này có sai số tuyệt đối trung bình (MAE) thấp nhất trên tập dùng để chọn mô hình.</p>}
       {comparable ? <figure className="price-chart">
         <figcaption>So sánh RMSE trên tập test (đồng/lượng)</figcaption>
         <ul className="model-bars">
@@ -215,6 +222,7 @@ export function ForecastImpact({ revision }: { revision: number }) {
         <p>Giá mua vào dùng để so sánh {number.format(impact.current_buy)} ₫/lượng
           {impact.current_quote_observed_at && ` · ${timestamp(impact.current_quote_observed_at)}`}.
           Giá mua vào dự báo {number.format(impact.forecast.predicted_price)} ₫/lượng cho kỳ {day(impact.forecast.target_date)}.</p>
+        <IGoldAttribution forecast />
       </>}
   </section>
 }

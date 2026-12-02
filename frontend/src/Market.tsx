@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
 import { api, errorMessage, type DecimalValue, type Product } from './api'
+import { IGoldAttribution } from './IGoldAttribution'
 
 type QuoteStatus = 'current' | 'stale' | 'unavailable'
 type Source<T> = { status: QuoteStatus; quote: T | null }
@@ -38,8 +39,9 @@ export function MarketQuotes({ snapshot }: { snapshot: MarketSnapshot }) {
   return <section className="card market" aria-label="Báo giá mới nhất">
     <QuoteCard title="Vàng miếng SJC" {...snapshot.domestic}>
       {snapshot.domestic.quote && <>
-        <strong>{number.format(snapshot.domestic.quote.buy_price)} ₫/lượng</strong><span>Mua vào</span>
-        <strong>{number.format(snapshot.domestic.quote.sell_price)} ₫/lượng</strong><span>Bán ra</span>
+        <strong>{number.format(snapshot.domestic.quote.buy_price)} ₫/lượng</strong><span>Cửa hàng mua vào</span>
+        <strong>{number.format(snapshot.domestic.quote.sell_price)} ₫/lượng</strong><span>Cửa hàng bán ra</span>
+        <p>Bạn mua vàng thì xem giá bán ra. Bạn bán vàng thì xem giá mua vào.</p>
       </>}
     </QuoteCard>
     <QuoteCard title="Vàng thế giới" {...snapshot.spot}>
@@ -123,7 +125,8 @@ export function Market() {
       <MarketQuotes snapshot={snapshot} />
       <section className="card">
         <h2>Lịch sử giá chốt ngày</h2>
-        <p>Nguồn iGold · Giờ Việt Nam · Tối đa 30 ngày có dữ liệu mỗi lần xem.</p>
+        <IGoldAttribution />
+        <p>Giá cuối mỗi ngày theo giờ Việt Nam. Hiển thị tối đa 30 ngày có dữ liệu.</p>
         <form className="filters market-filters" onSubmit={filter}>
           <label>Từ ngày<input name="date_from" type="date" /></label>
           <label>Đến ngày<input name="date_to" type="date" /></label>
@@ -134,7 +137,7 @@ export function Market() {
             <MarketHistoryChart history={history} />
           </Suspense>
           <div className="table-scroll">
-            <table><thead><tr><th>Ngày</th><th>Mua vào (₫/lượng)</th><th>Bán ra (₫/lượng)</th></tr></thead>
+            <table><thead><tr><th>Ngày</th><th>Cửa hàng mua vào (₫/lượng)</th><th>Cửa hàng bán ra (₫/lượng)</th></tr></thead>
               <tbody>{history.map(quote => <tr key={quote.business_date}>
                 <td>{day(quote.business_date)}</td><td>{number.format(quote.buy_price)}</td><td>{number.format(quote.sell_price)}</td>
               </tr>)}</tbody>

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { api, errorMessage, type Product } from './api'
 import { statusLabels, type ForecastRecord } from './Forecast'
+import { IGoldAttribution } from './IGoldAttribution'
 import { MarketQuotes, type MarketSnapshot } from './Market'
 import type { HistoryQuote } from './MarketHistoryChart'
 
@@ -65,8 +66,9 @@ export function Overview({ accountPanel, onMarket, onForecast, onAccount }: {
       {quote?.snapshot.status === 'fulfilled' && <MarketQuotes snapshot={quote.snapshot.value} />}
     </section>
     {quote && <section className="card" aria-labelledby="overview-trend">
-      <h2 id="overview-trend">Xu hướng giá SJC</h2>
-      <p>Nguồn iGold · Tối đa 30 ngày có giá chốt gần nhất.</p>
+      <h2 id="overview-trend">Diễn biến giá SJC gần đây</h2>
+      <IGoldAttribution />
+      <p>Tối đa 30 ngày có giá chốt gần nhất.</p>
       {quote.history.status === 'rejected' ? <p className="notice" role="alert">{errorMessage(quote.history.reason)}</p>
         : quote.history.value.length > 0 ? <Suspense fallback={<p role="status">Đang tải biểu đồ…</p>}>
           <MarketHistoryChart history={quote.history.value} />
@@ -79,10 +81,11 @@ export function Overview({ accountPanel, onMarket, onForecast, onAccount }: {
         {forecast?.status === 'rejected' && <p className="notice" role="alert">{errorMessage(forecast.reason)}</p>}
         {forecast?.status === 'fulfilled' && !latest && <p>Chưa có dự báo phát hành.</p>}
         {latest && <>
-          <p>Giá SJC mua vào dự báo <strong>{number.format(latest.predicted_price)} ₫/lượng</strong></p>
-          <p>Kỳ {latest.target_date.split('-').reverse().join('/')} · {statusLabels[latest.status]}</p>
+          <p>Giá cửa hàng mua vào dự báo cuối ngày {latest.target_date.split('-').reverse().join('/')}</p>
+          <p><strong>{number.format(latest.predicted_price)} ₫/lượng</strong> · {statusLabels[latest.status]}</p>
           {latest.actual_price !== null && <p>Giá mua vào đã chốt <strong>{number.format(latest.actual_price)} ₫/lượng</strong></p>}
-          <p>Phát hành {localTime.format(new Date(latest.issued_at))} (giờ Việt Nam) · Nguồn giá gốc {latest.source}</p>
+          <p>Phát hành {localTime.format(new Date(latest.issued_at))} (giờ Việt Nam)</p>
+          <IGoldAttribution forecast />
         </>}
         <button type="button" className="secondary" onClick={onForecast}>Xem dự báo</button>
       </section>

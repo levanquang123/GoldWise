@@ -30,9 +30,9 @@ export default function MarketHistoryChart({ history }: { history: HistoryQuote[
         <Tooltip labelFormatter={time => chartFullDay.format(Number(time))}
           formatter={value => `${number.format(Number(value))} ₫/lượng`} />
         <Legend />
-        <Line type="linear" dataKey="buy" name="Mua vào" stroke="#155e75" strokeWidth={2.5}
+        <Line type="linear" dataKey="buy" name="Cửa hàng mua vào" stroke="#155e75" strokeWidth={2.5}
           dot={lastIndex === 0} isAnimationActive={false} />
-        <Line type="linear" dataKey="sell" name="Bán ra" stroke="#8a540c" strokeWidth={2.5}
+        <Line type="linear" dataKey="sell" name="Cửa hàng bán ra" stroke="#8a540c" strokeWidth={2.5}
           strokeDasharray="6 3" dot={lastIndex === 0} isAnimationActive={false} />
       </LineChart>
     </ResponsiveContainer>

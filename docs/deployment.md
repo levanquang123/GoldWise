@@ -2,7 +2,13 @@
 
 Frontend chạy trên Cloudflare Pages, dự án `goldwise-preview`, qua [goldwise.levanquang.com](https://goldwise.levanquang.com/). Backend `goldwise-api` chạy trên Render qua [api.goldwise.levanquang.com](https://api.goldwise.levanquang.com/health) và kết nối Supabase PostgreSQL.
 
-## Build frontend production
+## Phát hành frontend qua GitHub Actions
+
+Quy trình thường dùng là commit các thay đổi frontend đã kiểm tra rồi push lên `main` sau khi được duyệt. Workflow `Deploy frontend to Cloudflare Pages` tự chạy khi `main` thay đổi `frontend/` hoặc `.github/workflows/cloudflare-pages.yml`. Workflow cài gói từ lockfile, chạy test, build với URL API production và phát hành `frontend/dist` lên Cloudflare Pages. Xác nhận lượt chạy trong GitHub Actions rồi kiểm tra giao diện mới tại [GoldWise](https://goldwise.levanquang.com/).
+
+Nếu chỉ thay đổi tài liệu, có thể chạy workflow thủ công từ nhánh `main` khi cần triển khai. Khi đã tải ZIP trực tiếp, hãy đồng bộ cùng mã nguồn vào `main` trước lần phát hành tự động kế tiếp để bản build lấy đúng thay đổi.
+
+## Build frontend production để tải trực tiếp
 
 Chạy trong CMD tại thư mục gốc dự án. Bản đã nghiệm thu dùng Node 24.11.1 và npm 11.21.1.
 
