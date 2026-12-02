@@ -9,11 +9,13 @@ async function runForecast(scheduledAt, env) {
   if ((!morning && !shadow) || !env.FORECAST_JOB_TOKEN) {
     return;
   }
+  // The Cron timestamp can include seconds. The evening data cutoff is 20:00:00 Vietnam time.
+  const forecastSlot = shadow ? utc.setUTCSeconds(0, 0) : scheduledAt;
   const response = await fetch(shadow ? shadowUrl : forecastUrl, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${env.FORECAST_JOB_TOKEN}`,
-      "X-Forecast-Scheduled-At": String(scheduledAt),
+      "X-Forecast-Scheduled-At": String(forecastSlot),
     },
     redirect: "manual",
     signal: AbortSignal.timeout(180_000),
