@@ -16,18 +16,29 @@ forecast_lock = Lock()
 
 
 @app.post("/internal/jobs/publish-forecast", include_in_schema=False)
-def run_forecast(
+def publish_forecast(
     authorization: Annotated[str, Header()] = "",
     x_forecast_scheduled_at: Annotated[int | None, Header(ge=0, le=9_999_999_999_999)] = None,
     verify_date: date | None = None,
-    shadow: bool = False,
 ) -> dict[str, str]:
+    return run_forecast(authorization, x_forecast_scheduled_at, verify_date=verify_date)
+
+
+@app.post("/internal/jobs/shadow-forecast", include_in_schema=False)
+def shadow_forecast(
+    authorization: Annotated[str, Header()] = "",
+    x_forecast_scheduled_at: Annotated[int | None, Header(ge=0, le=9_999_999_999_999)] = None,
+) -> dict[str, str]:
+    return run_forecast(authorization, x_forecast_scheduled_at, shadow=True)
+
+
+def run_forecast(authorization, x_forecast_scheduled_at, *, verify_date=None, shadow=False):
     token = getenv("FORECAST_JOB_TOKEN")
     if not token or not compare_digest(authorization.encode(), f"Bearer {token}".encode()):
         raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate": "Bearer"})
 
     if shadow:
-        if verify_date is not None or x_forecast_scheduled_at is None:
+        if x_forecast_scheduled_at is None:
             raise HTTPException(422, "Shadow run requires its scheduled timestamp")
         if getenv("FORECAST_SHADOW_ENABLED") != "1":
             return {"status": "paused"}

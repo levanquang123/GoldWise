@@ -1,5 +1,6 @@
 const collectorUrl = "https://api.goldwise.levanquang.com/internal/jobs/collect-market";
 const forecastUrl = "https://api.goldwise.levanquang.com/internal/jobs/publish-forecast";
+const shadowUrl = "https://api.goldwise.levanquang.com/internal/jobs/shadow-forecast";
 
 async function runForecast(scheduledAt, env) {
   const utc = new Date(scheduledAt);
@@ -8,7 +9,7 @@ async function runForecast(scheduledAt, env) {
   if ((!morning && !shadow) || !env.FORECAST_JOB_TOKEN) {
     return;
   }
-  const response = await fetch(shadow ? `${forecastUrl}?shadow=true` : forecastUrl, {
+  const response = await fetch(shadow ? shadowUrl : forecastUrl, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${env.FORECAST_JOB_TOKEN}`,
