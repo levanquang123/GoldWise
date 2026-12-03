@@ -1,6 +1,6 @@
 import type { Portfolio, Product } from './api'
 
-const colors = ['#155e75', '#a56413', '#536789', '#81537f', '#496c48']
+const colors = ['var(--series-actual)', 'var(--series-secondary)', 'var(--forecast)', 'var(--allocation-extra)', 'var(--allocation-last)']
 const grams = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 6 })
 const percent = new Intl.NumberFormat('vi-VN', { style: 'percent', maximumFractionDigits: 2 })
 

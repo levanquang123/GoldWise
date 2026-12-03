@@ -2,7 +2,18 @@
 <html lang="vi">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script>
+      (() => {
+        let preference
+        try { preference = localStorage.getItem('goldwise.theme') } catch {}
+        const dark = preference === 'dark' || (preference !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+        const root = document.documentElement
+        root.dataset.theme = dark ? 'dark' : 'light'
+        root.style.colorScheme = root.dataset.theme
+        root.style.backgroundColor = dark ? '#0B1120' : '#F4F6FA'
+      })()
+    </script>
     <title>GoldWise</title>
   </head>
   <body>

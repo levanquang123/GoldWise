@@ -6,14 +6,27 @@ import { Market } from './Market'
 import { EvaluationPage, ForecastImpact, ForecastPage } from './Forecast'
 import { Overview } from './Overview'
 import { PortfolioAllocation } from './PortfolioAllocation'
+import { Icon } from './Icon'
+import { displayPercent, gramsPerChi, gramsPerLuong, vietnamDay as formatDate, vietnamTimestamp } from './format'
+import { ThemePicker } from './ThemePicker'
 import { parseTradeSentence, type SentenceDraft, type TradeUnit } from './tradeSentence'
 import './styles.css'
 
 const moneyFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
 const quantityFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 6 })
-const quoteTimeFormat = new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short' })
-const money = (value: DecimalValue | null) => value === null ? 'Chưa có báo giá' : moneyFormat.format(value) + ' ₫'
-const formatDate = (value: string) => value.split('-').reverse().join('/')
+const money = (value: DecimalValue | number | null) => value === null ? 'Chưa có báo giá' : moneyFormat.format(value) + ' ₫'
+const signedMoneyFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2, signDisplay: 'exceptZero' })
+function ProfitValue({ value }: { value: DecimalValue | null }) {
+  const sign = value === null ? 0 : Math.sign(Number(value))
+  return <strong className={sign > 0 ? 'positive' : sign < 0 ? 'negative' : undefined}>
+    {value === null ? money(value) : `${signedMoneyFormat.format(value)} ₫`}
+  </strong>
+}
+function goldWeight(value: number | DecimalValue) {
+  const grams = Number(value)
+  const unit = grams >= gramsPerLuong ? 'lượng' : 'chỉ'
+  return `${quantityFormat.format(grams / (unit === 'lượng' ? gramsPerLuong : gramsPerChi))} ${unit} · ${quantityFormat.format(grams)} g`
+}
 const dateFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' })
 function today() {
   const parts = Object.fromEntries(dateFormat.formatToParts(new Date()).map(part => [part.type, part.value]))
@@ -414,7 +427,7 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
   const actionDisabled = pending || busy || Boolean(input.trim())
   return <div className="trade-chat">
     <header className="assistant-header">
-      <span className="assistant-avatar" aria-hidden="true">◆</span>
+      <span className="assistant-avatar"><Icon name="bot" /></span>
       <div className="assistant-heading"><h2 id="assistant-heading">Trợ lý GoldWise</h2>
         <span role="status" className={aiOnline ? 'assistant-online' : ''}>
           {provider === 'prices' ? 'Tra cứu giá SJC' : aiOnline === true
@@ -430,8 +443,8 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
         <button type="button" title="Đóng chat" aria-label="Đóng chat" disabled={busy || pending} onClick={onCancel}>×</button>
       </div>
     </header>
-    {provider === undefined ? <p role="status">Đang kiểm tra trợ lý…</p> : <>
-        <ol ref={conversation} className="chat-turns" aria-label="Cuộc trò chuyện" aria-live="polite">
+    {provider === undefined ? <p className="loading-state" role="status">Đang kiểm tra trợ lý…</p> : <>
+        <ol ref={conversation} className="chat-turns" tabIndex={0} aria-label="Cuộc trò chuyện" aria-live="polite">
           <li className="assistant"><strong>Trợ lý GoldWise</strong> {provider === 'gemini'
             ? 'Bạn đã mua hay bán vàng? Hãy kể về một giao dịch bạn muốn ghi.'
             : provider === 'prices' ? 'Chào bạn! Bạn có thể hỏi giá vàng SJC hiện tại hoặc dự báo giá chốt.'
@@ -440,11 +453,11 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
             <strong>{turn.role === 'user' ? 'Bạn' : 'GoldWise'}</strong>
             {turn.role === 'user' ? turn.text : <AssistantMessage text={turn.text} />}
           </li>)}
-          {phase && <li className="assistant assistant-thinking" role="status">
+          {phase && <li className="assistant assistant-thinking"><span role="status">
             {{analysis: 'Đang phân tích câu hỏi', inference: 'Đang suy luận', receiving: 'Đang nhận kết quả AI',
               lookup: 'Đang tra cứu dữ liệu', validation: 'Đang kiểm tra bản nháp'}[phase] ?? 'Đang xử lý'}
             <span className="assistant-dots" aria-hidden="true"><i /><i /><i /></span>
-          </li>}
+          </span></li>}
         </ol>
         {turns.length === 0 && !pending && !newTrade && <div className="assistant-suggestions">
           {(provider === 'prices' ? ['Giá vàng hôm nay?', 'Dự báo giá vàng ngày mai?']
@@ -581,18 +594,18 @@ function QuickPortfolio({ overviewRevision, onAccount, onExpired }: {
   const quantity = portfolio?.holdings.reduce((total, holding) => total + Number(holding.quantity_gram), 0)
   return <section className="card quick-portfolio" aria-labelledby="quick-portfolio-title">
     <header className="workspace-title">
-      <h2 id="quick-portfolio-title">Tài sản của tôi</h2>
+      <h2 id="quick-portfolio-title" className="section-with-icon"><span className="icon-tile"><Icon name="wallet" /></span>Tài sản của tôi</h2>
       <button type="button" className="secondary" disabled={busy} onClick={onAccount}>Xem chi tiết</button>
     </header>
     {saved && <p role="status">Đã lưu giao dịch.</p>}
-    {loading && <p role="status">Đang tải tài sản…</p>}
+    {loading && <p className="loading-state" role="status">Đang tải tài sản…</p>}
     {loadError && <p className="notice" role="alert">{loadError} <button type="button" className="secondary" onClick={refresh}>Thử lại</button></p>}
     {!loading && !loadError && portfolio && <>
       <div className="metrics quick-metrics">
-        <div><span>Đang nắm giữ</span><strong>{quantityFormat.format(quantity ?? 0)} gram</strong></div>
+        <div className="metric-hero"><span>Tổng giá trị tài sản</span><strong>{money(portfolio.market_value)}</strong></div>
+        <div className="metric-profit"><span>Tổng lãi/lỗ</span><ProfitValue value={portfolio.total_pl} /></div>
+        <div><span>Đang nắm giữ</span><strong>{goldWeight(quantity ?? 0)}</strong></div>
         <div><span>Giá vốn còn lại</span><strong>{money(portfolio.cost)}</strong></div>
-        <div><span>Giá trị thị trường</span><strong>{money(portfolio.market_value)}</strong></div>
-        <div><span>Tổng lãi/lỗ</span><strong>{money(portfolio.total_pl)}</strong></div>
       </div>
       {portfolio.holdings.length === 0 && <p>Chưa có vàng đang nắm giữ.</p>}
       {portfolio.holdings.length > 0 && portfolio.market_value === null && <p>Chờ báo giá mua vào đủ mới để định giá.</p>}
@@ -679,20 +692,58 @@ function FloatingAssistant({ signedIn, onChanged, onExpired }: { signedIn: boole
         expanded={expanded} onExpand={() => setExpanded(value => !value)}
         onMinimize={() => { setVisibility('minimized'); launcher.current?.focus() }}
         onChanged={onChanged} onExpired={onExpired} onCancel={close} />
-        : !error && <p role="status">Đang mở trợ lý…</p>}
+        : !error && <p className="loading-state" role="status">Đang mở trợ lý…</p>}
     </section>}
     <button ref={launcher} type="button" className="assistant-launcher" title={open ? 'Thu gọn trợ lý' : 'Trợ lý GoldWise'}
-      aria-label={open ? 'Thu gọn trợ lý' : 'Mở Trợ lý GoldWise'} aria-expanded={open} aria-controls={open ? 'assistant-panel' : undefined}
+      aria-label={open ? 'Thu gọn trợ lý' : 'Mở Trợ lý GoldWise AI'} aria-expanded={open} aria-controls={open ? 'assistant-panel' : undefined}
       onClick={() => setVisibility(open ? 'minimized' : 'open')}>
-      {open ? <span aria-hidden="true">×</span> : <span className="assistant-launcher-icon" aria-hidden="true" />}
+      {open ? <span aria-hidden="true">×</span> : <><Icon name="bot" /><span className="assistant-launcher-label">GoldWise AI</span></>}
     </button>
   </aside>
 }
 
-function Dashboard({ onEnd, showTrades, assistantRevision }: {
-  onEnd: (expired?: boolean) => void; showTrades: boolean; assistantRevision: number
+function AccountMenu({ user, onEnd, transactionBusy }: { user: User; onEnd: () => void; transactionBusy: boolean }) {
+  const menu = useRef<HTMLDetailsElement>(null)
+  const toggle = useRef<HTMLElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function logout() {
+    setBusy(true)
+    setError('')
+    try {
+      await api('/auth/logout', { method: 'POST', session: true })
+      onEnd()
+    } catch (failure) {
+      setError(errorMessage(failure))
+      setBusy(false)
+    }
+  }
+
+  return <details ref={menu} className="account-menu" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+  }} onKeyDown={event => {
+    if (event.key === 'Escape' && menu.current?.open) {
+      menu.current.open = false
+      toggle.current?.focus()
+    }
+  }}>
+    <summary ref={toggle} aria-label="Menu tài khoản" title="Tài khoản"><Icon name="user" /></summary>
+    <div className="account-menu-panel">
+      <strong>{user.full_name}</strong>
+      <p>{user.email}</p>
+      <button type="button" className="secondary" disabled={busy || transactionBusy} onClick={() => void logout()}>
+        {busy ? 'Đang đăng xuất…' : 'Đăng xuất'}
+      </button>
+      {error && <p className="error" role="alert">Chưa đăng xuất được. {error}</p>}
+    </div>
+  </details>
+}
+
+function Dashboard({ user, onEnd, showTrades, assistantRevision, onTradeBusy }: {
+  user: User; onEnd: (expired?: boolean) => void; showTrades: boolean; assistantRevision: number
+  onTradeBusy: (busy: boolean) => void
 }) {
-  const [user, setUser] = useState<User>()
   const [products, setProducts] = useState<Product[]>([])
   const [portfolio, setPortfolio] = useState<Portfolio>()
   const [trades, setTrades] = useState<Trade[]>([])
@@ -704,8 +755,6 @@ function Dashboard({ onEnd, showTrades, assistantRevision }: {
   const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [loggingOut, setLoggingOut] = useState(false)
-  const [logoutError, setLogoutError] = useState('')
   const [loadError, setLoadError] = useState('')
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
@@ -719,11 +768,10 @@ function Dashboard({ onEnd, showTrades, assistantRevision }: {
     setLoadError('')
     const options = { session: true, signal: controller.signal }
     void Promise.all([
-      api<User>('/auth/me', options), api<Product[]>('/market/products', options),
+      api<Product[]>('/market/products', options),
       api<Portfolio>('/portfolio', options), api<Trade[]>('/transactions?' + query, options),
-    ]).then(([nextUser, nextProducts, nextPortfolio, nextTrades]) => {
+    ]).then(([nextProducts, nextPortfolio, nextTrades]) => {
       if (controller.signal.aborted) return
-      setUser(nextUser)
       setProducts(nextProducts)
       setPortfolio(nextPortfolio)
       setTrades(nextTrades)
@@ -733,11 +781,11 @@ function Dashboard({ onEnd, showTrades, assistantRevision }: {
       else setLoadError(errorMessage(error))
     }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [filters, offset, revision, assistantRevision, onEnd])
+  }, [filters, offset, revision, assistantRevision, onEnd, user.id])
 
   async function changeTrade(method: 'POST' | 'PUT' | 'DELETE', body?: object, id?: number) {
-    if (!user) return
     setBusy(true)
+    onTradeBusy(true)
     setActionError('')
     setNotice('')
     try {
@@ -753,50 +801,49 @@ function Dashboard({ onEnd, showTrades, assistantRevision }: {
       else setActionError(errorMessage(error))
     } finally {
       setBusy(false)
+      onTradeBusy(false)
     }
   }
 
-  async function logout() {
-    setLoggingOut(true)
-    setLogoutError('')
-    try {
-      await api('/auth/logout', { method: 'POST', session: true })
-      onEnd()
-    } catch (error) {
-      setLogoutError(errorMessage(error))
-      setLoggingOut(false)
-    }
-  }
+  const totalWeight = portfolio?.holdings.reduce((sum, holding) => sum + Number(holding.quantity_gram), 0) ?? 0
+  const unrealizedRate = portfolio?.unrealized_pl != null
+    ? displayPercent(Number(portfolio.unrealized_pl), Number(portfolio.cost)) : null
 
   return <>
     <header className="workspace-title">
-      <div><h1>{showTrades ? 'Giao dịch' : 'Tài sản của tôi'}</h1>{user && <p>{user.full_name}</p>}</div>
-      <button type="button" className="secondary" disabled={loggingOut || busy} onClick={() => void logout()}>Đăng xuất</button>
+      <div><h1>{showTrades ? 'Giao dịch' : 'Tài sản của tôi'}</h1><p>{user.full_name}</p></div>
     </header>
-    {logoutError && <p className="error" role="alert">Chưa đăng xuất được. {logoutError}</p>}
     {loadError && <div className="notice" role="alert">{loadError} <button className="secondary" onClick={() => setRevision(value => value + 1)}>Thử lại</button></div>}
-    {loading && <p role="status">Đang tải dữ liệu…</p>}
+    {loading && <p className="loading-state" role="status">Đang tải dữ liệu…</p>}
     {!showTrades && portfolio && <section className="card" aria-label="Danh mục tài sản">
-      <div className="metrics">
+      <div className="metrics portfolio-summary">
+        <div className="metric-hero"><span>Tổng giá trị tài sản</span><strong>{money(portfolio.market_value)}</strong></div>
+        <div className="metric-weight"><span>Khối lượng nắm giữ</span><strong>{goldWeight(totalWeight)}</strong></div>
+        <div className="metric-profit"><span>Tổng lãi/lỗ</span><ProfitValue value={portfolio.total_pl} /></div>
+      </div>
+      <div className="metrics portfolio-breakdown">
         <div><span>Giá vốn còn lại</span><strong>{money(portfolio.cost)}</strong></div>
-        <div><span>Lãi/lỗ đã thực hiện</span><strong>{money(portfolio.realized_pl)}</strong></div>
-        <div><span>Giá trị thị trường</span><strong>{money(portfolio.market_value)}</strong></div>
-        <div><span>Lãi/lỗ chưa thực hiện</span><strong>{money(portfolio.unrealized_pl)}</strong></div>
-        <div><span>Tổng lãi/lỗ</span><strong>{money(portfolio.total_pl)}</strong></div>
+        <div><span>Lãi/lỗ đã thực hiện</span><ProfitValue value={portfolio.realized_pl} /></div>
+        <div><span>Lãi/lỗ chưa thực hiện</span><ProfitValue value={portfolio.unrealized_pl} /></div>
+        {unrealizedRate !== null && <div><span>Tỷ suất chưa thực hiện trên giá vốn còn lại</span><strong>{unrealizedRate}</strong></div>}
       </div>
       {portfolio.holdings.length > 0 && <p>Định giá theo giá SJC mua vào tại khu vực của sản phẩm.</p>}
-      {portfolio.holdings.length > 0 && <PortfolioAllocation holdings={portfolio.holdings} products={products} />}
+      {portfolio.holdings.length > 1 && <PortfolioAllocation holdings={portfolio.holdings} products={products} />}
+      <h2 className="holdings-title">Danh mục nắm giữ</h2>
       {portfolio.holdings.length ? <ul className="holdings">
         {portfolio.holdings.map(holding => <li key={holding.product_id}>
-          <span>{productName(holding.product_id)}</span><span>{quantityFormat.format(holding.quantity_gram)} gram</span>
-          <span>{money(holding.average_cost_per_gram)}/gram giá vốn</span>
-          <span>{holding.market_status === 'stale' ? 'Báo giá đã cũ' : money(holding.market_value)}</span>
-          {holding.quote_observed_at && <span>Giá lúc {quoteTimeFormat.format(new Date(holding.quote_observed_at))}</span>}
+          <h3>{productName(holding.product_id)}</h3>
+          <dl>
+            <div><dt>Khối lượng</dt><dd>{goldWeight(holding.quantity_gram)}</dd></div>
+            <div><dt>Giá vốn bình quân</dt><dd>{money(Number(holding.average_cost_per_gram) * gramsPerChi)}/chỉ<br />{money(holding.average_cost_per_gram)}/g</dd></div>
+            <div><dt>Giá trị thị trường</dt><dd>{holding.market_status === 'stale' ? 'Báo giá đã cũ' : money(holding.market_value)}</dd></div>
+          </dl>
+          {holding.quote_observed_at && <p>Báo giá lúc {vietnamTimestamp(holding.quote_observed_at)}</p>}
         </li>)}
       </ul> : <p>Chưa có vàng đang nắm giữ.</p>}
     </section>}
-    {!showTrades && user && <ForecastImpact revision={revision} />}
-    {showTrades && user && <section className="card" id="trade-form">
+    {!showTrades && <ForecastImpact revision={revision + assistantRevision} />}
+    {showTrades && <section className="card" id="trade-form">
       <h2>{editing ? 'Sửa giao dịch' : 'Thêm giao dịch'}</h2>
       {!products.length && <p>Danh mục sản phẩm đang trống.</p>}
       {!editing && !sentenceMode && <div className="actions"><button type="button" className="secondary" disabled={busy || !products.length}
@@ -809,7 +856,7 @@ function Dashboard({ onEnd, showTrades, assistantRevision }: {
       {actionError && <p className="error" role="alert">{actionError}</p>}
       {notice && <p role="status">{notice}</p>}
     </section>}
-    {showTrades && user && <section className="card">
+    {showTrades && <section className="card">
       <h2>Lịch sử giao dịch</h2>
       <form className="filters" onSubmit={event => {
         event.preventDefault()
@@ -826,8 +873,8 @@ function Dashboard({ onEnd, showTrades, assistantRevision }: {
         <label>Đến ngày<input name="date_to" type="date" /></label>
         <button type="submit" className="secondary">Lọc</button>
       </form>
-      {!trades.length && !loading ? <p>Chưa có giao dịch trong danh sách.</p> : <div className="table-scroll">
-        <table><thead><tr><th>Ngày</th><th>Sản phẩm</th><th>Loại</th><th>Khối lượng</th><th>Đơn giá/gram</th><th>Phí</th><th>Thao tác</th></tr></thead>
+      {!trades.length && !loading ? <p>Chưa có giao dịch trong danh sách.</p> : <div className="table-scroll" role="region" tabIndex={0} aria-label="Bảng giao dịch, có thể cuộn ngang">
+        <table className="transactions-table"><thead><tr><th>Ngày</th><th>Sản phẩm</th><th>Loại</th><th>Khối lượng</th><th>Đơn giá (₫/g)</th><th>Phí</th><th>Thao tác</th></tr></thead>
           <tbody>{trades.map(trade => <tr key={trade.id}>
             <td>{formatDate(trade.transaction_date)}</td><td>{productName(trade.product_id)}</td>
             <td>{trade.type === 'BUY' ? 'Mua' : 'Bán'}</td>
@@ -855,11 +902,13 @@ function Dashboard({ onEnd, showTrades, assistantRevision }: {
 }
 
 function App() {
-  const [session, setSession] = useState<'checking' | 'signed-in' | 'signed-out' | 'expired' | 'unavailable'>('checking')
+  const [session, setSession] = useState<User | 'checking' | 'signed-out' | 'expired' | 'unavailable'>('checking')
   const [sessionCheck, setSessionCheck] = useState(0)
   const [assistantRevision, setAssistantRevision] = useState(0)
+  const [transactionBusy, setTransactionBusy] = useState(false)
   const [page, setPage] = useState<'overview' | 'account' | 'trades' | 'market' | 'forecast' | 'evaluation'>('overview')
-  const signedIn = session === 'signed-in'
+  const user = typeof session === 'object' ? session : null
+  const signedIn = user !== null
   const privatePage = page === 'account' || page === 'trades'
   const signingIn = privatePage && !signedIn
 
@@ -867,7 +916,7 @@ function App() {
     const controller = new AbortController()
     const { signal } = controller
     void api<User>('/auth/me', { session: true, signal })
-      .then(() => { if (!signal.aborted) setSession('signed-in') })
+      .then(profile => { if (!signal.aborted) setSession(profile) })
       .catch(error => {
         if (!signal.aborted) setSession(error instanceof ApiError && error.status === 401 ? 'signed-out' : 'unavailable')
       })
@@ -883,13 +932,12 @@ function App() {
     end(true)
     openAccount()
   }, [end, openAccount])
+  useEffect(() => { window.scrollTo(0, 0) }, [page])
   return <>
-    {signingIn ? <header className="account-top">
-      <span className="account-brand"><span aria-hidden="true">◆</span> GoldWise</span>
-      <button type="button" className="account-link" onClick={() => setPage('overview')}>Về Tổng quan</button>
-    </header> : <header className="brand"><div>
-      <span><span aria-hidden="true">◆</span> GoldWise</span>
-      <nav aria-label="Điều hướng chính">
+    <header className="brand"><div>
+      <span className="brand-mark"><span className="brand-symbol"><Icon name="gold" /></span>GoldWise</span>
+      {signingIn ? <button type="button" className="account-link" onClick={() => setPage('overview')}>Về Tổng quan</button>
+      : <nav aria-label="Điều hướng chính">
         <button type="button" aria-pressed={page === 'overview'} onClick={() => setPage('overview')}>Tổng quan</button>
         <button type="button" aria-pressed={page === 'market'} onClick={() => setPage('market')}>Thị trường</button>
         <button type="button" aria-pressed={page === 'forecast'} onClick={() => setPage('forecast')}>Dự báo</button>
@@ -898,8 +946,12 @@ function App() {
           {signedIn ? 'Tài sản' : 'Tài khoản'}
         </button>
         {signedIn && <button type="button" aria-pressed={page === 'trades'} onClick={() => setPage('trades')}>Giao dịch</button>}
-      </nav>
-    </div></header>}
+      </nav>}
+      <div className="brand-tools">
+        <ThemePicker />
+        {user && <AccountMenu user={user} onEnd={end} transactionBusy={transactionBusy} />}
+      </div>
+    </div></header>
     <main className={signingIn ? 'account-main' : undefined}>
       {session === 'expired' && privatePage && <p className="notice" role="status">Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.</p>}
       {page === 'overview' && <Overview accountPanel={signedIn ? revision => (
@@ -909,13 +961,13 @@ function App() {
       {page === 'market' && <Market />}
       {page === 'forecast' && <ForecastPage signedIn={signedIn} />}
       {page === 'evaluation' && <EvaluationPage />}
-      {privatePage && (signedIn ? <Dashboard onEnd={end} showTrades={page === 'trades'} assistantRevision={assistantRevision} />
-        : session === 'checking' ? <p role="status">Đang kiểm tra phiên đăng nhập…</p>
+      {privatePage && (user ? <Dashboard user={user} onEnd={end} showTrades={page === 'trades'} assistantRevision={assistantRevision} onTradeBusy={setTransactionBusy} />
+        : session === 'checking' ? <p className="loading-state" role="status">Đang kiểm tra phiên đăng nhập…</p>
         : session === 'unavailable' ? <section className="card">
           <p role="alert">Chưa kiểm tra được phiên đăng nhập.</p>
           <button type="button" onClick={() => { setSession('checking'); setSessionCheck(value => value + 1) }}>Thử lại</button>
         </section>
-        : <AccountForm onLogin={() => setSession('signed-in')} />)}
+        : <AccountForm onLogin={() => { setSession('checking'); setSessionCheck(value => value + 1) }} />)}
     </main>
     {!signingIn && <FloatingAssistant key={signedIn ? 'account' : 'guest'} signedIn={signedIn}
       onExpired={overviewExpired} onChanged={() => setAssistantRevision(value => value + 1)} />}

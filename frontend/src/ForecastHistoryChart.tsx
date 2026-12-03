@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { ForecastRecord } from './Forecast'
+import { chartTick, tooltipSurface } from './MarketHistoryChart'
 
 const number = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
 const day = (value: string) => value.split('-').reverse().join('/')
@@ -31,19 +32,24 @@ export default function ForecastHistoryChart({ history, modelLabels }: {
       <ResponsiveContainer width="100%" height={260}>
         <LineChart title="So sánh dự báo đã phát hành với giá chốt" data={chartRows}
           margin={{ top: 14, right: 14, bottom: 0, left: 0 }}>
-          <CartesianGrid vertical={false} stroke="#d9dee7" />
-          <XAxis dataKey="name" padding={{ left: 18, right: 18 }} tick={{ fontSize: 12 }}
+          <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
+          <XAxis dataKey="name" padding={{ left: 18, right: 18 }} tick={chartTick} stroke="var(--control-border)"
             tickFormatter={name => name.startsWith('Hồi quy tuyến tính') ? name.replace('Hồi quy tuyến tính', 'Hồi quy') : name} />
           <YAxis width={48} domain={['auto', 'auto']} tickCount={5}
-            tickFormatter={price => number.format(price / 1_000_000)} tick={{ fontSize: 12 }} />
-          <Tooltip contentStyle={{ whiteSpace: 'normal' }} wrapperStyle={{ maxWidth: '100%' }}
+            tickFormatter={price => number.format(price / 1_000_000)} tick={chartTick} stroke="var(--control-border)" />
+          <Tooltip contentStyle={tooltipSurface} itemStyle={{ color: 'var(--text)' }} wrapperStyle={{ maxWidth: '100%' }}
             formatter={value => `${number.format(Number(value))} ₫/lượng`} />
-          <Line dataKey="predicted" name="Giá dự báo" stroke="none" dot={{ r: 5, fill: '#155e75', stroke: '#155e75' }}
-            activeDot={{ r: 7, fill: '#155e75' }} isAnimationActive={false} />
-          <Line dataKey="actual" name="Giá thực tế" stroke="none" dot={{ r: 6, fill: '#8a540c', stroke: '#8a540c' }}
-            activeDot={{ r: 8, fill: '#8a540c' }} isAnimationActive={false} />
+          <Line dataKey="predicted" name="Giá dự báo" stroke="none"
+            dot={{ r: 6, fill: 'var(--card)', stroke: 'var(--forecast)', strokeWidth: 2, strokeDasharray: '3 2' }}
+            activeDot={{ r: 8, fill: 'var(--card)', stroke: 'var(--forecast)', strokeWidth: 2 }} isAnimationActive={false} />
+          <Line dataKey="actual" name="Giá thực tế" stroke="none" dot={{ r: 6, fill: 'var(--series-actual)' }}
+            activeDot={{ r: 8, fill: 'var(--series-actual)' }} isAnimationActive={false} />
         </LineChart>
       </ResponsiveContainer>
+    </div>
+    <div className="chart-legend">
+      <span><i className="chart-sample point" aria-hidden="true" />Giá thực tế</span>
+      <span><i className="chart-sample point forecast" aria-hidden="true" />Giá dự báo</span>
     </div>
   </figure>
 }
