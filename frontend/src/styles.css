@@ -154,6 +154,7 @@ th { background: #f7f8fb; }
 .allocation-key strong { grid-column: 2; }
 .allocation-swatch { width: .65rem; height: .65rem; border-radius: 50%; }
 .forecast-metrics { margin-bottom: 1rem; }
+.forecast-day + .forecast-day { margin-top: 1.25rem; }
 .forecast-table { margin-top: 1rem; }
 .forecast-table summary { cursor: pointer; width: fit-content; }
 .backtest-chart { display: block; max-width: 100%; height: auto; margin: 1rem auto 0; }

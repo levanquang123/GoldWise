@@ -15,8 +15,9 @@ export default function ForecastHistoryChart({ history, modelLabels }: {
   const actual = rows.find(row => row.status === 'settled' && row.actual_price !== null)?.actual_price
   const chartRows: { name: string; predicted: number | null; actual: number | null }[] = rows.map(row => {
     const name = modelLabels[row.model_name] ?? row.model_name
-    const multipleVersions = rows.some(other => other.model_name === row.model_name && other.version !== row.version)
-    return { name: multipleVersions ? `${name} · ${row.version}` : name, predicted: Number(row.predicted_price), actual: null }
+    const multipleVersions = rows.some(other => other.model_name === row.model_name && other.id !== row.id)
+    const label = multipleVersions ? `${name} · ${day(row.publication_date ?? row.base_date).slice(0, 5)}` : name
+    return { name: label, predicted: Number(row.predicted_price), actual: null }
   })
   if (actual != null) chartRows.unshift({ name: 'Giá chốt iGold', predicted: null, actual: Number(actual) })
 

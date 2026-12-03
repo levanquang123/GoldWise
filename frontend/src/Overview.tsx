@@ -1,16 +1,11 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { api, errorMessage, type Product } from './api'
-import { statusLabels, type ForecastRecord } from './Forecast'
+import { ForecastDays, type ForecastDay } from './Forecast'
 import { IGoldAttribution } from './IGoldAttribution'
 import { MarketQuotes, type MarketSnapshot } from './Market'
 import type { HistoryQuote } from './MarketHistoryChart'
 
 const MarketHistoryChart = lazy(() => import('./MarketHistoryChart'))
-const number = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
-const localTime = new Intl.DateTimeFormat('vi-VN', {
-  timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short',
-})
-
 async function loadMarket(signal: AbortSignal) {
   const [product] = await api<Product[]>('/market/products', { signal })
   if (!product) return null
@@ -27,12 +22,12 @@ export function Overview({ accountPanel, onMarket, onForecast, onAccount }: {
 }) {
   const [revision, setRevision] = useState(0)
   const [market, setMarket] = useState<PromiseSettledResult<Awaited<ReturnType<typeof loadMarket>>>>()
-  const [forecast, setForecast] = useState<PromiseSettledResult<ForecastRecord | null>>()
+  const [forecast, setForecast] = useState<PromiseSettledResult<ForecastDay[]>>()
 
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    void Promise.allSettled([loadMarket(signal), api<ForecastRecord | null>('/forecasts/latest', { signal })])
+    void Promise.allSettled([loadMarket(signal), api<ForecastDay[]>('/forecasts/upcoming', { signal })])
       .then(([nextMarket, nextForecast]) => {
         if (signal.aborted) return
         setMarket(nextMarket)
@@ -42,7 +37,6 @@ export function Overview({ accountPanel, onMarket, onForecast, onAccount }: {
   }, [revision])
 
   const quote = market?.status === 'fulfilled' ? market.value : null
-  const latest = forecast?.status === 'fulfilled' ? forecast.value : null
 
   return <>
     <header className="workspace-title">
@@ -76,17 +70,10 @@ export function Overview({ accountPanel, onMarket, onForecast, onAccount }: {
     </section>}
     <div className="overview-panels">
       <section className="card">
-        <h2>Dự báo chính mới nhất</h2>
+        <h2>Dự báo giá chốt SJC</h2>
         {!forecast && <p role="status">Đang tải dự báo…</p>}
         {forecast?.status === 'rejected' && <p className="notice" role="alert">{errorMessage(forecast.reason)}</p>}
-        {forecast?.status === 'fulfilled' && !latest && <p>Chưa có dự báo phát hành.</p>}
-        {latest && <>
-          <p>Giá cửa hàng mua vào dự báo cuối ngày {latest.target_date.split('-').reverse().join('/')}</p>
-          <p><strong>{number.format(latest.predicted_price)} ₫/lượng</strong> · {statusLabels[latest.status]}</p>
-          {latest.actual_price !== null && <p>Giá mua vào đã chốt <strong>{number.format(latest.actual_price)} ₫/lượng</strong></p>}
-          <p>Phát hành {localTime.format(new Date(latest.issued_at))} (giờ Việt Nam)</p>
-          <IGoldAttribution forecast />
-        </>}
+        {forecast?.status === 'fulfilled' && <ForecastDays days={forecast.value} compact />}
         <button type="button" className="secondary" onClick={onForecast}>Xem dự báo</button>
       </section>
       {!accountPanel && <section className="card">

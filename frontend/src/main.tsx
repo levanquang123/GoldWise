@@ -224,12 +224,12 @@ function AssistantMessage({ text }: { text: string }) {
 }
 
 function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, onSave, onChanged, onCancel, onExpired }: {
-  accountId: string; products: Product[]; busy: boolean; expanded: boolean
+  accountId?: string; products: Product[]; busy: boolean; expanded: boolean
   onExpand: () => void; onMinimize: () => void
   onSave: (body: object) => void; onChanged: () => void; onCancel: () => void; onExpired: () => void
 }) {
-  type Provider = 'ollama' | 'portfolio' | 'gemini'
-  const [provider, setProvider] = useState<Provider | null>()
+  type Provider = 'ollama' | 'portfolio' | 'gemini' | 'prices'
+  const [provider, setProvider] = useState<Provider | undefined>(accountId ? undefined : 'prices')
   const [aiOnline, setAiOnline] = useState<boolean>()
   const [inferenceVerified, setInferenceVerified] = useState(false)
   const [newTrade, setNewTrade] = useState<TradeType>()
@@ -248,25 +248,26 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
   const [draft, setDraft] = useState<{ value: SentenceDraft; revision: number }>()
 
   useEffect(() => {
+    if (!accountId) return
     const controller = new AbortController()
     const check = () => void api<{ provider: Provider | null; ai_online?: boolean; inference_verified?: boolean }>('/trade-assistant/availability', {
       session: true, signal: controller.signal,
     }).then(result => {
       if (!controller.signal.aborted) {
-        setProvider(result.provider)
+        setProvider(result.provider ?? 'prices')
         setAiOnline(result.ai_online)
         setInferenceVerified(Boolean(result.inference_verified))
       }
     }).catch(() => {
       if (!controller.signal.aborted) {
-        setProvider(previous => previous ?? null)
+        setProvider(previous => previous ?? 'prices')
         setAiOnline(previous => previous === undefined ? undefined : false)
       }
     })
     check()
     const timer = window.setInterval(check, 30_000)
     return () => { window.clearInterval(timer); controller.abort() }
-  }, [])
+  }, [accountId])
 
   useEffect(() => () => replyAbort.current?.abort(), [])
 
@@ -294,7 +295,9 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
     setRetry(undefined)
     const greeting = message.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[!.?]+$/, '').trim()
     if (!aiOnline && /^(?:(?:xin )?chao(?: ban| tro ly| goldwise)?|hello|hi)$/.test(greeting)) {
-      setTurns(previous => [...previous, { role: 'assistant', text: 'Chào bạn! Hôm nay bạn muốn xem tài sản hay ghi một giao dịch?' }])
+      const text = provider === 'prices' ? 'Chào bạn! Bạn muốn xem giá vàng SJC hiện tại hay dự báo ngày mai?'
+        : 'Chào bạn! Bạn muốn xem giá vàng, tài sản hay ghi một giao dịch?'
+      setTurns(previous => [...previous, { role: 'assistant', text }])
       return
     }
     const controller = new AbortController()
@@ -307,12 +310,16 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
     setNewTrade(undefined)
     try {
       const nextMessages = [...messages.slice(-7), message]
-      const result = await streamAssistant<{
+      type ChatReply = {
         reply: string; draft: AssistantDraft | null; accepted: boolean; reset_context: boolean
         target: Trade | null; operation: 'update' | 'delete' | null; ai_online?: boolean | null
-      }>(accountId, nextMessages, controller.signal, next => {
-        if (!controller.signal.aborted) setPhase(next)
-      })
+      }
+      const result = accountId && provider !== 'prices'
+        ? await streamAssistant<ChatReply>(accountId, nextMessages, controller.signal, next => {
+          if (!controller.signal.aborted) setPhase(next)
+        }) : await api<ChatReply>('/trade-assistant/prices', {
+          method: 'POST', body: { messages: nextMessages }, signal: controller.signal,
+        })
       if (controller.signal.aborted) return
       if (typeof result.ai_online === 'boolean') {
         setAiOnline(result.ai_online)
@@ -408,7 +415,8 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
       <span className="assistant-avatar" aria-hidden="true">◆</span>
       <div className="assistant-heading"><h2 id="assistant-heading">Trợ lý GoldWise</h2>
         <span role="status" className={aiOnline ? 'assistant-online' : ''}>
-          {aiOnline === true ? (inferenceVerified ? 'AI Online · đã phản hồi' : 'AI đã kết nối') : aiOnline === false ? 'AI Offline · chế độ cơ bản' : 'Trợ lý tài sản'}
+          {provider === 'prices' ? 'Tra cứu giá SJC' : aiOnline === true
+            ? (inferenceVerified ? 'AI Online · đã phản hồi' : 'AI đã kết nối') : aiOnline === false ? 'AI Offline · chế độ cơ bản' : 'Trợ lý tài sản'}
         </span>
       </div>
       <div className="assistant-header-actions">
@@ -419,13 +427,12 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
         <button type="button" title="Đóng chat" aria-label="Đóng chat" disabled={busy || pending} onClick={onCancel}>×</button>
       </div>
     </header>
-    {provider === undefined ? <p role="status">Đang kiểm tra trợ lý…</p>
-      : provider === null ? <p role="status">Trợ lý AI chưa khả dụng. Bạn có thể ghi giao dịch bằng form.</p>
-      : <>
+    {provider === undefined ? <p role="status">Đang kiểm tra trợ lý…</p> : <>
         <ol ref={conversation} className="chat-turns" aria-label="Cuộc trò chuyện" aria-live="polite">
           <li className="assistant"><strong>Trợ lý GoldWise</strong> {provider === 'gemini'
             ? 'Bạn đã mua hay bán vàng? Hãy kể về một giao dịch bạn muốn ghi.'
-            : 'Chào bạn! Bạn muốn xem tài sản, giá vàng hay ghi một giao dịch?'}</li>
+            : provider === 'prices' ? 'Chào bạn! Bạn có thể hỏi giá vàng SJC hiện tại hoặc dự báo giá chốt.'
+              : 'Chào bạn! Bạn muốn xem tài sản, giá vàng hay ghi một giao dịch?'}</li>
           {turns.map((turn, index) => <li key={index} className={turn.role}>
             <strong>{turn.role === 'user' ? 'Bạn' : 'GoldWise'}</strong>
             {turn.role === 'user' ? turn.text : <AssistantMessage text={turn.text} />}
@@ -437,7 +444,8 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
           </li>}
         </ol>
         {turns.length === 0 && !pending && !newTrade && <div className="assistant-suggestions">
-          {['Tôi đang giữ bao nhiêu vàng?', 'Tháng này tôi mua bao nhiêu?'].map(prompt =>
+          {(provider === 'prices' ? ['Giá vàng hôm nay?', 'Dự báo giá vàng ngày mai?']
+            : ['Tôi đang giữ bao nhiêu vàng?', 'Dự báo giá vàng ngày mai?']).map(prompt =>
             <button type="button" className="secondary" key={prompt} onClick={() => { setInput(prompt); composer.current?.focus() }}>{prompt}</button>)}
         </div>}
         {provider === 'ollama' && <p>Ollama xử lý câu ghi giao dịch trên máy đang chạy GoldWise.</p>}
@@ -601,8 +609,9 @@ function QuickPortfolio({ overviewRevision, onAccount, onExpired }: {
   </section>
 }
 
-function FloatingAssistant({ onChanged, onExpired }: { onChanged: () => void; onExpired: () => void }) {
-  const [open, setOpen] = useState(false)
+function FloatingAssistant({ signedIn, onChanged, onExpired }: { signedIn: boolean; onChanged: () => void; onExpired: () => void }) {
+  const [visibility, setVisibility] = useState<'closed' | 'open' | 'minimized'>('closed')
+  const open = visibility === 'open'
   const [expanded, setExpanded] = useState(false)
   const [data, setData] = useState<{ user: User; products: Product[] }>()
   const [error, setError] = useState('')
@@ -616,7 +625,7 @@ function FloatingAssistant({ onChanged, onExpired }: { onChanged: () => void; on
   }, [open])
 
   useEffect(() => {
-    if (!open || data) return
+    if (!signedIn || !open || data) return
     const controller = new AbortController()
     const { signal } = controller
     void Promise.all([
@@ -630,10 +639,10 @@ function FloatingAssistant({ onChanged, onExpired }: { onChanged: () => void; on
       else setError(errorMessage(failure))
     })
     return () => controller.abort()
-  }, [open, attempt, data, onExpired])
+  }, [signedIn, open, attempt, data, onExpired])
 
   function close() {
-    setOpen(false)
+    setVisibility('closed')
     setData(undefined)
     setError('')
     launcher.current?.focus()
@@ -656,21 +665,21 @@ function FloatingAssistant({ onChanged, onExpired }: { onChanged: () => void; on
   }
 
   return <aside className="assistant-widget">
-    {(open || data) && <section id="assistant-panel" ref={panel} tabIndex={-1} hidden={!open}
+    {visibility !== 'closed' && <section id="assistant-panel" ref={panel} tabIndex={-1} hidden={!open}
       className={expanded ? 'card assistant-panel assistant-expanded' : 'card assistant-panel'} role="dialog" aria-labelledby="assistant-heading"
-      onKeyDown={event => { if (event.key === 'Escape') { setOpen(false); launcher.current?.focus() } }}>
-      {!data && <h2 id="assistant-heading">Trợ lý GoldWise</h2>}
+      onKeyDown={event => { if (event.key === 'Escape') { setVisibility('minimized'); launcher.current?.focus() } }}>
+      {signedIn && !data && <h2 id="assistant-heading">Trợ lý GoldWise</h2>}
       {error && <p className="error" role="alert">{error} {!data && <button type="button" className="secondary"
         onClick={() => { setError(''); setAttempt(value => value + 1) }}>Thử lại</button>}</p>}
-      {data ? <TradeChat accountId={data.user.id} products={data.products} busy={saving} onSave={body => void save(body)}
+      {(!signedIn || data) ? <TradeChat accountId={data?.user.id} products={data?.products ?? []} busy={saving} onSave={body => void save(body)}
         expanded={expanded} onExpand={() => setExpanded(value => !value)}
-        onMinimize={() => { setOpen(false); launcher.current?.focus() }}
+        onMinimize={() => { setVisibility('minimized'); launcher.current?.focus() }}
         onChanged={onChanged} onExpired={onExpired} onCancel={close} />
         : !error && <p role="status">Đang mở trợ lý…</p>}
     </section>}
     <button ref={launcher} type="button" className="assistant-launcher" title={open ? 'Thu gọn trợ lý' : 'Trợ lý GoldWise'}
       aria-label={open ? 'Thu gọn trợ lý' : 'Mở Trợ lý GoldWise'} aria-expanded={open} aria-controls={open ? 'assistant-panel' : undefined}
-      onClick={() => setOpen(value => !value)}>
+      onClick={() => setVisibility(open ? 'minimized' : 'open')}>
       {open ? <span aria-hidden="true">×</span> : <span className="assistant-launcher-icon" aria-hidden="true" />}
     </button>
   </aside>
@@ -904,7 +913,8 @@ function App() {
         </section>
         : <AccountForm onLogin={() => setSession('signed-in')} />)}
     </main>
-    {signedIn && <FloatingAssistant onExpired={overviewExpired} onChanged={() => setAssistantRevision(value => value + 1)} />}
+    {!signingIn && <FloatingAssistant key={signedIn ? 'account' : 'guest'} signedIn={signedIn}
+      onExpired={overviewExpired} onChanged={() => setAssistantRevision(value => value + 1)} />}
   </>
 }
 

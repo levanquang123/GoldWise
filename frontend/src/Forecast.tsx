@@ -4,11 +4,13 @@ import { IGoldAttribution } from './IGoldAttribution'
 
 export type ForecastRecord = {
   id: number; product_id: string; model_name: string; version: string; source: string; base_date: string
-  base_price: DecimalValue; predicted_price: DecimalValue; issued_at: string
+  base_price: DecimalValue; base_sell_price: DecimalValue; predicted_price: DecimalValue; issued_at: string
+  predicted_sell_price: DecimalValue | null; publication_date: string | null
   target_date: string; target_at: string; actual_price: DecimalValue | null
-  absolute_error: DecimalValue | null
+  actual_sell_price: DecimalValue | null; absolute_error: DecimalValue | null; absolute_sell_error: DecimalValue | null
   status: 'active' | 'awaiting_actual' | 'settled'
 }
+export type ForecastDay = { target_date: string; forecast: ForecastRecord | null }
 type Impact = {
   status: 'ready' | 'no_forecast' | 'no_holding' | 'no_quote' | 'stale_quote'
   forecast: ForecastRecord | null; quantity_gram: DecimalValue | null
@@ -25,6 +27,10 @@ type Evaluation = {
   model_name: string; version: string; dataset_version: string; selected: boolean
   test_start: string; test_end: string; sample_count: number; validation: Scores; test: Scores
 }
+type LiveEvaluation = {
+  model_name: string; version: string; horizon_days: number
+  buy_samples: number; buy_mae: number | null; sell_samples: number; sell_mae: number | null
+}
 
 const number = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
 const quantity = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 6 })
@@ -33,11 +39,33 @@ const decimal = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 4 })
 const localTime = new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short' })
 const day = (value: string) => value.split('-').reverse().join('/')
 const timestamp = (value: string) => localTime.format(new Date(value))
+const price = (value: DecimalValue | number | null) => value == null ? '—' : number.format(value)
 const names: Record<string, string> = { naive: 'Naive', linear: 'Hồi quy tuyến tính', xgboost_v1: 'XGBoost V1' }
 const ForecastHistoryChart = lazy(() => import('./ForecastHistoryChart'))
 const showBacktestChart = (import.meta.env.VITE_SHOW_BACKTEST_CHART ?? String(import.meta.env.DEV)) === 'true'
 export const statusLabels: Record<ForecastRecord['status'], string> = {
-  active: 'Trong ngày dự báo', awaiting_actual: 'Chờ giá chốt thực tế', settled: 'Đã có giá chốt thực tế',
+  active: 'Đã phát hành', awaiting_actual: 'Chờ giá chốt thực tế', settled: 'Đã có giá chốt thực tế',
+}
+
+export function ForecastDays({ days, compact = false }: { days: ForecastDay[]; compact?: boolean }) {
+  return <>
+    {days.map(({ target_date, forecast }, index) => <article className="forecast-day" key={target_date}>
+      <h3>{index === 0 ? 'Hôm nay' : 'Ngày mai'} · {day(target_date)}</h3>
+      {forecast ? <>
+        <div className="metrics forecast-metrics">
+          <div><span>Cửa hàng mua vào</span><strong>{price(forecast.predicted_price)} ₫/lượng</strong></div>
+          <div><span>Cửa hàng bán ra</span><strong>{forecast.predicted_sell_price == null
+            ? 'Chưa có dự báo' : `${price(forecast.predicted_sell_price)} ₫/lượng`}</strong></div>
+        </div>
+        <p>{names[forecast.model_name] ?? forecast.model_name} · Giá chốt tham chiếu {day(forecast.base_date)}
+          {' · '}Phát hành {timestamp(forecast.issued_at)} (giờ Việt Nam)</p>
+        {!compact && forecast.actual_price !== null && <p>
+          Giá chốt thực tế {price(forecast.actual_price)} mua vào và {price(forecast.actual_sell_price)} bán ra (₫/lượng).
+        </p>}
+      </> : <p>Chưa có dự báo giá chốt cho ngày này.</p>}
+    </article>)}
+    {days.some(day => day.forecast) && <IGoldAttribution forecast />}
+  </>
 }
 
 function PrivateForecasts({ revision }: { revision: number }) {
@@ -67,7 +95,7 @@ function PrivateForecasts({ revision }: { revision: number }) {
 }
 
 export function ForecastPage({ signedIn }: { signedIn: boolean }) {
-  const [latest, setLatest] = useState<ForecastRecord | null>(null)
+  const [days, setDays] = useState<ForecastDay[]>([])
   const [history, setHistory] = useState<ForecastRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -79,11 +107,11 @@ export function ForecastPage({ signedIn }: { signedIn: boolean }) {
     setError('')
     setLoading(true)
     void Promise.all([
-      api<ForecastRecord | null>('/forecasts/latest', { signal }),
+      api<ForecastDay[]>('/forecasts/upcoming', { signal }),
       api<ForecastRecord[]>('/forecasts/history', { signal }),
-    ]).then(([record, rows]) => {
+    ]).then(([upcoming, rows]) => {
       if (!signal.aborted) {
-        setLatest(record)
+        setDays(upcoming)
         setHistory(rows)
       }
     }).catch(error => {
@@ -94,37 +122,28 @@ export function ForecastPage({ signedIn }: { signedIn: boolean }) {
     return () => controller.abort()
   }, [revision])
 
+  const latest = days[0]?.forecast
   const comparisons = latest ? history.filter(row =>
-    row.id !== latest.id && row.target_date === latest.target_date && row.product_id === latest.product_id
-    && row.version === latest.version,
+    row.model_name !== latest.model_name && row.target_date === latest.target_date && row.product_id === latest.product_id
+    && row.version === latest.version && row.publication_date === latest.publication_date,
   ) : []
 
   return <>
     <header className="workspace-title">
-      <div><h1>Dự báo giá SJC</h1><p>Giá cửa hàng mua vào vàng miếng SJC tại TP. Hồ Chí Minh, tính theo đồng/lượng.</p></div>
+      <div><h1>Dự báo giá SJC</h1><p>Giá chốt vàng miếng SJC tại TP. Hồ Chí Minh, tính theo đồng/lượng.</p></div>
       <button type="button" className="secondary" disabled={loading} onClick={() => setRevision(value => value + 1)}>Làm mới</button>
     </header>
     {loading && <p role="status">Đang tải dự báo…</p>}
     {error && <p className="notice" role="alert">{error}</p>}
     {!loading && !error && <section className="card">
-      <h2>Dự báo chính · Bản cập nhật sau giá chốt</h2>
-      {latest ? <>
-        <div className="metrics forecast-metrics">
-          <div><span>Dự báo giá chốt ngày {day(latest.target_date)}</span><strong>{number.format(latest.predicted_price)} ₫/lượng</strong></div>
-          {latest.actual_price !== null && <div><span>Giá chốt thực tế</span><strong>{number.format(latest.actual_price)} ₫/lượng</strong></div>}
-        </div>
-        {latest.actual_price === null && <p>{statusLabels[latest.status]}</p>}
-        <p>{latest.model_name === 'naive' ? 'Phương pháp Naive lấy giá mua vào chốt ngày gần nhất làm dự báo.' : `Phương pháp ${names[latest.model_name] ?? latest.model_name}.`}</p>
-        <p>Giá mua vào tham chiếu chốt ngày {day(latest.base_date)} là {number.format(latest.base_price)} ₫/lượng.</p>
-        <p>Phát hành lúc {timestamp(latest.issued_at)} (giờ Việt Nam).</p>
-        <IGoldAttribution forecast />
-      </> : <p>Chưa có dự báo được phát hành.</p>}
-      <p>Bản dự báo sơ bộ buổi tối chưa được công bố.</p>
+      <h2>Dự báo giá chốt hôm nay và ngày mai</h2>
+      <ForecastDays days={days} />
+      <p>Naive dùng giá mua vào và bán ra của ngày tham chiếu. GoldWise cập nhật dự báo khi có giá chốt iGold trong lượt 09:30.</p>
     </section>}
     {signedIn && <PrivateForecasts revision={revision} />}
     {!loading && !error && latest && comparisons.length > 0 && <section className="card">
       <h2>So sánh mô hình thực nghiệm ngày {day(latest.target_date)}</h2>
-      <p>Các kết quả dưới đây dùng để so sánh với dự báo chính.</p>
+      <p>So sánh trên giá cửa hàng mua vào, cách ngày tham chiếu một ngày.</p>
       <div className="metrics forecast-metrics">
         {comparisons.map(row => <div key={row.id}>
           <span>{names[row.model_name] ?? row.model_name}</span>
@@ -141,14 +160,16 @@ export function ForecastPage({ signedIn }: { signedIn: boolean }) {
       </Suspense>
       <details className="forecast-table">
         <summary>Xem bảng dự báo đã phát hành</summary>
+        <p>Giá và sai số tính theo đồng/lượng.</p>
         <div className="table-scroll">
           <table>
-            <thead><tr><th>Ngày dự báo</th><th>Ngày tham chiếu</th><th>Mô hình</th><th>Phát hành</th><th>Dự báo (₫/lượng)</th><th>Giá chốt thực tế (₫/lượng)</th><th>Chênh lệch tuyệt đối (₫/lượng)</th><th>Trạng thái</th></tr></thead>
+            <thead><tr><th>Ngày dự báo</th><th>Ngày tham chiếu</th><th>Mô hình</th><th>Phát hành</th><th>Dự báo mua vào / bán ra</th><th>Giá chốt mua vào / bán ra</th><th>Sai số mua vào / bán ra</th><th>Trạng thái</th></tr></thead>
             <tbody>{history.map(row => <tr key={row.id}>
               <td>{day(row.target_date)}</td><td>{day(row.base_date)}</td>
               <td>{names[row.model_name] ?? row.model_name}</td><td>{timestamp(row.issued_at)}</td>
-              <td>{number.format(row.predicted_price)}</td><td>{row.actual_price === null ? '—' : number.format(row.actual_price)}</td>
-              <td>{row.absolute_error == null ? '—' : number.format(row.absolute_error)}</td>
+              <td>{price(row.predicted_price)} / {price(row.predicted_sell_price)}</td>
+              <td>{price(row.actual_price)} / {price(row.actual_sell_price)}</td>
+              <td>{price(row.absolute_error)} / {price(row.absolute_sell_error)}</td>
               <td>{statusLabels[row.status]}</td>
             </tr>)}</tbody>
           </table>
@@ -160,6 +181,7 @@ export function ForecastPage({ signedIn }: { signedIn: boolean }) {
 
 export function EvaluationPage() {
   const [models, setModels] = useState<Evaluation[]>([])
+  const [live, setLive] = useState<LiveEvaluation[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [chartError, setChartError] = useState(false)
@@ -170,8 +192,8 @@ export function EvaluationPage() {
     setError('')
     setChartError(false)
     setLoading(true)
-    void api<Evaluation[]>('/evaluation/models', { signal })
-      .then(rows => { if (!signal.aborted) setModels(rows) })
+    void Promise.all([api<Evaluation[]>('/evaluation/models', { signal }), api<LiveEvaluation[]>('/evaluation/live', { signal })])
+      .then(([rows, results]) => { if (!signal.aborted) { setModels(rows); setLive(results) } })
       .catch(error => { if (!signal.aborted) setError(errorMessage(error)) })
       .finally(() => { if (!signal.aborted) setLoading(false) })
     return () => controller.abort()
@@ -183,6 +205,11 @@ export function EvaluationPage() {
     && model.test_end === testWindow.test_end && model.sample_count === testWindow.sample_count,
   )
   const maxRmse = Math.max(0, ...models.map(model => model.test.rmse))
+  const livePeriods = [1, 2, 3].flatMap(horizon =>
+    (horizon === 1 ? ['naive', 'linear', 'xgboost_v1'] : ['naive']).map(model => ({
+      horizon, model, result: live.find(row => row.horizon_days === horizon && row.model_name === model),
+    })),
+  )
 
   return <>
     <header className="workspace-title">
@@ -193,7 +220,7 @@ export function EvaluationPage() {
     {error && <p className="notice" role="alert">{error}</p>}
     {!loading && !error && !models.length && <p>Chưa có kết quả đánh giá.</p>}
     {!loading && !error && models.length > 0 && <section className="card">
-      <h2>Kết quả backtest</h2>
+      <h2>Backtest giá cửa hàng mua vào · Kỳ kế tiếp</h2>
       <IGoldAttribution />
       <p>{models[0].sample_count} kỳ kiểm thử · {day(models[0].test_start)}–{day(models[0].test_end)}</p>
       {selected && <p>GoldWise dùng {names[selected.model_name] ?? selected.model_name} làm dự báo chính vì phương pháp này có sai số tuyệt đối trung bình (MAE) thấp nhất trên tập dùng để chọn mô hình.</p>}
@@ -224,6 +251,19 @@ export function EvaluationPage() {
         key={revision} src={apiUrl('/evaluation/backtest/chart')}
         alt="Giá thực tế và giá dự báo trên tập test, kèm biểu đồ so sánh MAE của ba phương pháp."
         onError={() => setChartError(true)} />)}
+    </section>}
+    {!loading && !error && <section className="card">
+      <h2>Đối chiếu dự báo sau phát hành</h2>
+      <p>Kỳ dự báo tính theo số ngày từ ngày giá chốt tham chiếu. MAE tính theo đồng/lượng.</p>
+      <div className="table-scroll"><table>
+        <thead><tr><th>Kỳ</th><th>Mô hình</th><th>Mẫu mua vào</th><th>MAE mua vào</th><th>Mẫu bán ra</th><th>MAE bán ra</th></tr></thead>
+        <tbody>{livePeriods.map(({ horizon, model, result }) => <tr key={`${model}-${horizon}`}>
+          <td>{horizon} ngày</td><td>{names[model]}</td>
+          <td>{result?.buy_samples ?? 0}</td><td>{price(result?.buy_mae ?? null)}</td>
+          <td>{result?.sell_samples ?? 0}</td><td>{price(result?.sell_mae ?? null)}</td>
+        </tr>)}</tbody>
+      </table></div>
+      <p>Hồi quy tuyến tính và XGBoost V1 chỉ so sánh giá mua vào kỳ một ngày. MAE hiện khi đã có mẫu đối chiếu.</p>
     </section>}
     <section className="card">
       <h2>Kết quả nghiên cứu cải tiến</h2>
