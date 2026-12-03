@@ -2,6 +2,7 @@ import argparse
 import json
 from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
+from os import getenv
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -124,12 +125,21 @@ def apply_daily_close(connection: Connection, target: date, history: dict, avail
 
 
 def publish_morning(engine: Engine, target: date, inserted: int) -> None:
+    use_rolling_models = getenv("FORECAST_ROLLING_MODELS") == "1"
     with engine.begin() as connection:
         checked_at = connection.scalar(select(func.clock_timestamp()))
         if checked_at.astimezone(VIETNAM).date() != target:
             raise ValueError("the forecast target changed during the run")
         linked = reconcile(connection, now=checked_at)
-        forecast_id = publish_rolling(connection, checked_at)
+        if use_rolling_models:
+            from backend.jobs.rolling_models import publish
+
+            outcome = publish(connection, checked_at)
+        else:
+            forecast_id = publish_rolling(connection, checked_at)
+    if use_rolling_models:
+        print(f"status=complete target={target} stored={inserted} linked={linked} {outcome}", flush=True)
+        return
     print(f"status=complete target={target} stored={inserted} linked={linked} forecast_id={forecast_id}", flush=True)
     if forecast_id is not None:
         try:

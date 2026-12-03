@@ -93,6 +93,13 @@ forecast_daily_fetches = Table(
     "forecast_daily_fetches", metadata,
     Column("publication_date", Date, primary_key=True),
 )
+rolling_model_bundles = Table(
+    "rolling_model_bundles", metadata,
+    Column("version", Text, primary_key=True),
+    Column("sha256", Text),
+    Column("artifact", LargeBinary),
+    Column("evaluation", JSONB),
+)
 shadow_forecasts = Table(
     "shadow_forecasts", metadata,
     Column("policy", Text, primary_key=True),

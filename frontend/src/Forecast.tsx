@@ -122,11 +122,10 @@ export function ForecastPage({ signedIn }: { signedIn: boolean }) {
     return () => controller.abort()
   }, [revision])
 
-  const latest = days[0]?.forecast
-  const comparisons = latest ? history.filter(row =>
-    row.model_name !== latest.model_name && row.target_date === latest.target_date && row.product_id === latest.product_id
-    && row.version === latest.version && row.publication_date === latest.publication_date,
-  ) : []
+  const comparisons = days.flatMap(({ forecast }) => forecast ? history.filter(row =>
+    row.model_name !== forecast.model_name && row.target_date === forecast.target_date && row.product_id === forecast.product_id
+    && row.version === forecast.version && row.publication_date === forecast.publication_date,
+  ) : [])
 
   return <>
     <header className="workspace-title">
@@ -141,13 +140,13 @@ export function ForecastPage({ signedIn }: { signedIn: boolean }) {
       <p>Naive dùng giá mua vào và bán ra của ngày tham chiếu. GoldWise cập nhật dự báo khi có giá chốt iGold trong lượt 09:30.</p>
     </section>}
     {signedIn && <PrivateForecasts revision={revision} />}
-    {!loading && !error && latest && comparisons.length > 0 && <section className="card">
-      <h2>So sánh mô hình thực nghiệm ngày {day(latest.target_date)}</h2>
-      <p>So sánh trên giá cửa hàng mua vào, cách ngày tham chiếu một ngày.</p>
+    {!loading && !error && comparisons.length > 0 && <section className="card">
+      <h2>So sánh mô hình theo ngày dự báo</h2>
       <div className="metrics forecast-metrics">
         {comparisons.map(row => <div key={row.id}>
-          <span>{names[row.model_name] ?? row.model_name}</span>
-          <strong>{number.format(row.predicted_price)} ₫/lượng</strong>
+          <span>{names[row.model_name] ?? row.model_name} · {day(row.target_date)}</span>
+          <strong>Mua vào {number.format(row.predicted_price)} ₫/lượng</strong>
+          {row.predicted_sell_price != null && <strong>Bán ra {number.format(row.predicted_sell_price)} ₫/lượng</strong>}
           <span>Giá tham chiếu ngày {day(row.base_date)}</span>
           <span>Phát hành {timestamp(row.issued_at)}</span>
         </div>)}
@@ -179,9 +178,14 @@ export function ForecastPage({ signedIn }: { signedIn: boolean }) {
   </>
 }
 
+type RollingCell = { side: 'buy' | 'sell'; horizon: number; samples: number; mae: number }
+type RollingEvaluation = { version: string; selected: string; macro_mae: Record<string, number>
+  validation: Record<string, RollingCell[]>; test: Record<string, RollingCell[]> }
+
 export function EvaluationPage() {
   const [models, setModels] = useState<Evaluation[]>([])
   const [live, setLive] = useState<LiveEvaluation[]>([])
+  const [rolling, setRolling] = useState<RollingEvaluation | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [chartError, setChartError] = useState(false)
@@ -192,8 +196,12 @@ export function EvaluationPage() {
     setError('')
     setChartError(false)
     setLoading(true)
-    void Promise.all([api<Evaluation[]>('/evaluation/models', { signal }), api<LiveEvaluation[]>('/evaluation/live', { signal })])
-      .then(([rows, results]) => { if (!signal.aborted) { setModels(rows); setLive(results) } })
+    void Promise.all([api<Evaluation[]>('/evaluation/models', { signal }), api<LiveEvaluation[]>('/evaluation/live', { signal }),
+      api<RollingEvaluation | null>('/evaluation/rolling', { signal }).catch(error => {
+        if (error?.status === 404) return null
+        throw error
+      })])
+      .then(([rows, results, experiment]) => { if (!signal.aborted) { setModels(rows); setLive(results); setRolling(experiment) } })
       .catch(error => { if (!signal.aborted) setError(errorMessage(error)) })
       .finally(() => { if (!signal.aborted) setLoading(false) })
     return () => controller.abort()
@@ -206,8 +214,9 @@ export function EvaluationPage() {
   )
   const maxRmse = Math.max(0, ...models.map(model => model.test.rmse))
   const livePeriods = [1, 2, 3].flatMap(horizon =>
-    (horizon === 1 ? ['naive', 'linear', 'xgboost_v1'] : ['naive']).map(model => ({
-      horizon, model, result: live.find(row => row.horizon_days === horizon && row.model_name === model),
+    (rolling || horizon === 1 ? ['naive', 'linear', 'xgboost_v1'] : ['naive']).map(model => ({
+      horizon, model, result: live.find(row => row.horizon_days === horizon && row.model_name === model
+        && (!rolling || row.version === rolling.version)),
     })),
   )
 
@@ -252,6 +261,21 @@ export function EvaluationPage() {
         alt="Giá thực tế và giá dự báo trên tập test, kèm biểu đồ so sánh MAE của ba phương pháp."
         onError={() => setChartError(true)} />)}
     </section>}
+    {rolling && !loading && !error && <section className="card">
+      <h2>Thực nghiệm hai phía giá và ba kỳ dự báo</h2>
+      <p>{names[rolling.selected]} được chọn theo MAE trung bình sáu nhóm trên validation ({price(rolling.macro_mae[rolling.selected])} đồng/lượng). Tập test dùng để đánh giá hồi cứu.</p>
+      <div className="table-scroll"><table>
+        <thead><tr><th>Mô hình</th><th>Phía giá</th><th>Kỳ</th><th>Mẫu validation</th><th>MAE validation</th><th>Mẫu test</th><th>MAE test</th></tr></thead>
+        <tbody>{Object.entries(rolling.test).flatMap(([model, cells]) => cells.map(cell => {
+          const validation = rolling.validation[model].find(row => row.side === cell.side && row.horizon === cell.horizon)
+          return <tr key={`${model}-${cell.side}-${cell.horizon}`}>
+            <td>{names[model] ?? model}</td><td>{cell.side === 'buy' ? 'Mua vào' : 'Bán ra'}</td><td>{cell.horizon} ngày</td>
+            <td>{validation?.samples ?? '—'}</td><td>{price(validation?.mae ?? null)}</td>
+            <td>{cell.samples}</td><td>{price(cell.mae)}</td>
+          </tr>
+        }))}</tbody>
+      </table></div>
+    </section>}
     {!loading && !error && <section className="card">
       <h2>Đối chiếu dự báo sau phát hành</h2>
       <p>Kỳ dự báo tính theo số ngày từ ngày giá chốt tham chiếu. MAE tính theo đồng/lượng.</p>
@@ -263,7 +287,7 @@ export function EvaluationPage() {
           <td>{result?.sell_samples ?? 0}</td><td>{price(result?.sell_mae ?? null)}</td>
         </tr>)}</tbody>
       </table></div>
-      <p>Hồi quy tuyến tính và XGBoost V1 chỉ so sánh giá mua vào kỳ một ngày. MAE hiện khi đã có mẫu đối chiếu.</p>
+      <p>MAE hiện khi đã có mẫu đối chiếu{rolling ? ' cho phiên bản ba kỳ' : ''}.</p>
     </section>}
     <section className="card">
       <h2>Kết quả nghiên cứu cải tiến</h2>

@@ -9,10 +9,11 @@ from sqlalchemy import func, select
 
 from backend.app.config import PROJECT_ROOT
 from backend.app.database import DBSession
-from backend.app.tables import market_prices, ml_models, model_metrics, predictions
+from backend.app.tables import market_prices, ml_models, model_metrics, predictions, rolling_model_bundles
 
 router = APIRouter(prefix="/evaluation", tags=["Đánh giá"])
 RUN_ID = "sjc-v1-20261125"
+ROLLING_VERSION = "sjc-rolling-v1.1"
 RESULTS = PROJECT_ROOT / "ml/results" / RUN_ID
 MODEL_NAMES = ("naive", "linear", "xgboost_v1")
 
@@ -58,7 +59,7 @@ class LiveEvaluation(BaseModel):
 
 
 @router.get("/live")
-def live_evaluations(db: DBSession) -> list[LiveEvaluation]:
+def live_evaluations(db: DBSession, version: str | None = None) -> list[LiveEvaluation]:
     base = market_prices.alias("evaluation_base")
     actual = market_prices.alias("evaluation_actual")
     horizon = (predictions.c.target_date - base.c.business_date).label("horizon_days")
@@ -73,7 +74,17 @@ def live_evaluations(db: DBSession) -> list[LiveEvaluation]:
     ).join(actual, predictions.c.actual_price_id == actual.c.id).where(
         predictions.c.publication_date.is_not(None),
     ).group_by(ml_models.c.model_name, ml_models.c.version, horizon).order_by(horizon, ml_models.c.model_name)
+    if version is not None:
+        query = query.where(ml_models.c.version == version)
     return [LiveEvaluation.model_validate(row) for row in db.execute(query).mappings()]
+
+
+@router.get("/rolling")
+def rolling_evaluation(db: DBSession) -> dict | None:
+    evidence = db.scalar(select(rolling_model_bundles.c.evaluation).where(
+        rolling_model_bundles.c.version == ROLLING_VERSION,
+    ))
+    return {"version": ROLLING_VERSION, **evidence} if evidence is not None else None
 
 
 def evaluated_models(db: DBSession):
