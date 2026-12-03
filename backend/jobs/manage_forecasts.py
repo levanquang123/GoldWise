@@ -83,6 +83,47 @@ def close_at(day: date) -> datetime:
     return datetime.combine(day + timedelta(days=1), time.min, tzinfo=VIETNAM)
 
 
+def eligible_closes(product_id, checked_at: datetime):
+    return select(market_prices).where(
+        market_prices.c.product_id == product_id, market_prices.c.source == IGOLD,
+        market_prices.c.observed_at.is_(None), market_prices.c.available_at <= checked_at,
+    )
+
+
+def publish_rolling(connection: Connection, checked_at: datetime) -> int | None:
+    today = checked_at.astimezone(VIETNAM).date()
+    base_date = today - timedelta(days=1)
+    product_id = sjc_product_id(connection)
+    model_id = connection.scalar(select(ml_models.c.id).where(
+        ml_models.c.version == RUN_ID, ml_models.c.model_name == NAIVE,
+        ml_models.c.feature_config["selected"].as_boolean().is_(True),
+    ))
+    if model_id is None:
+        raise ValueError("Validation-selected Naive model has not been registered")
+    closes = eligible_closes(product_id, checked_at)
+    base = connection.execute(closes.where(
+        market_prices.c.business_date == base_date, market_prices.c.available_at >= close_at(base_date),
+    )).mappings().one_or_none()
+    if base is None:
+        raise ValueError(f"No eligible iGold close for {base_date}")
+    targets = [today + timedelta(days=offset) for offset in range(3)]
+    closed = set(connection.scalars(closes.with_only_columns(market_prices.c.business_date).where(
+        market_prices.c.business_date.in_(targets),
+    )))
+    rows = [dict(product_id=product_id, model_id=model_id, base_price_id=base.id,
+                 predicted_price=base.buy_price, predicted_sell_price=base.sell_price,
+                 publication_date=today, target_date=day, target_at=close_at(day), issued_at=checked_at)
+            for day in targets if day not in closed]
+    if rows:
+        connection.execute(insert(predictions).values(rows).on_conflict_do_nothing(
+            constraint="uq_prediction_period",
+        ))
+    return connection.execute(select(predictions.c.id).where(
+        predictions.c.product_id == product_id, predictions.c.model_id == model_id,
+        predictions.c.target_date == today, predictions.c.publication_date == today,
+    )).scalar_one_or_none()
+
+
 def publish(connection: Connection, *, now: datetime | None = None) -> tuple[int | None, str]:
     checked_at = now or connection.scalar(select(func.clock_timestamp()))
     today = checked_at.astimezone(VIETNAM).date()
@@ -98,15 +139,12 @@ def publish(connection: Connection, *, now: datetime | None = None) -> tuple[int
 
     existing = connection.scalar(select(predictions.c.id).where(
         predictions.c.product_id == product_id, predictions.c.model_id == model_id,
-        predictions.c.target_date == today,
+        predictions.c.target_date == today, predictions.c.publication_date.is_(None),
     ))
     if existing is not None:
         return existing, "already published"
 
-    closes = select(market_prices).where(
-        market_prices.c.product_id == product_id, market_prices.c.source == IGOLD,
-        market_prices.c.observed_at.is_(None), market_prices.c.available_at <= checked_at,
-    )
+    closes = eligible_closes(product_id, checked_at)
     base = connection.execute(closes.where(
         market_prices.c.business_date == base_date, market_prices.c.available_at >= close_at(base_date),
     )).mappings().one_or_none()
@@ -124,7 +162,7 @@ def publish(connection: Connection, *, now: datetime | None = None) -> tuple[int
         return prediction_id, "published"
     return connection.scalar(select(predictions.c.id).where(
         predictions.c.product_id == product_id, predictions.c.model_id == model_id,
-        predictions.c.target_date == today,
+        predictions.c.target_date == today, predictions.c.publication_date.is_(None),
     )), "already published"
 
 
@@ -138,10 +176,9 @@ def publish_comparisons(connection: Connection, primary_id: int, *, now: datetim
     target = primary.target_date
     if checked_at < primary.issued_at or checked_at >= primary.target_at:
         return "Target is outside the publication window"
-    closes_query = select(market_prices).where(
-        market_prices.c.product_id == primary.product_id, market_prices.c.source == IGOLD,
-        market_prices.c.observed_at.is_(None), market_prices.c.available_at <= checked_at,
-    )
+    if primary.publication_date is not None and primary.publication_date != target:
+        return "Comparison models are validated for today's buy price only"
+    closes_query = eligible_closes(primary.product_id, checked_at)
     if connection.execute(closes_query.where(market_prices.c.business_date == target)).first():
         return "Target close is already present"
     comparison_models = connection.execute(select(ml_models).where(
@@ -151,6 +188,7 @@ def publish_comparisons(connection: Connection, primary_id: int, *, now: datetim
         raise ValueError("Both comparison models must be registered")
     existing = set(connection.scalars(select(predictions.c.model_id).where(
         predictions.c.product_id == primary.product_id, predictions.c.target_date == target,
+        predictions.c.publication_date == primary.publication_date,
         predictions.c.model_id.in_([model.id for model in comparison_models]),
     )))
     pending = [model for model in comparison_models if model.id not in existing]
@@ -171,6 +209,7 @@ def publish_comparisons(connection: Connection, primary_id: int, *, now: datetim
         connection.execute(insert(predictions).values(
             product_id=primary.product_id, model_id=model.id, base_price_id=primary.base_price_id,
             predicted_price=prices[model.model_name], target_date=target, target_at=primary.target_at,
+            publication_date=primary.publication_date,
             issued_at=now or func.statement_timestamp(),
         ).on_conflict_do_nothing(constraint="uq_prediction_period"))
     return f"Published {len(pending)} ML forecast(s)"

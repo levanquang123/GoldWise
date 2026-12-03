@@ -25,7 +25,7 @@ async function runForecast(scheduledAt, env) {
     throw new Error(`Forecast job returned HTTP ${response.status}`);
   }
   const { status } = await response.json();
-  if (!["ok", "paused", "waiting_for_close"].includes(status) && !(shadow && status === "skipped")) {
+  if (!["ok", "paused", "waiting_for_close", "skipped"].includes(status) && !(morning && status === "already_requested")) {
     throw new Error("Forecast job did not return a recognized outcome");
   }
   console.log(`forecast-cron scheduled_at_ms=${scheduledAt} stage=${shadow ? "shadow" : "updated"} status=${status}`);

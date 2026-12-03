@@ -5,11 +5,11 @@ from datetime import date
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from backend.app.config import PROJECT_ROOT
 from backend.app.database import DBSession
-from backend.app.tables import ml_models, model_metrics
+from backend.app.tables import market_prices, ml_models, model_metrics, predictions
 
 router = APIRouter(prefix="/evaluation", tags=["Đánh giá"])
 RUN_ID = "sjc-v1-20261125"
@@ -45,6 +45,35 @@ class BacktestPoint(BaseModel):
     naive_prediction: float
     linear_prediction: float
     xgboost_v1_prediction: float
+
+
+class LiveEvaluation(BaseModel):
+    model_name: str
+    version: str
+    horizon_days: int
+    buy_samples: int
+    buy_mae: float | None
+    sell_samples: int
+    sell_mae: float | None
+
+
+@router.get("/live")
+def live_evaluations(db: DBSession) -> list[LiveEvaluation]:
+    base = market_prices.alias("evaluation_base")
+    actual = market_prices.alias("evaluation_actual")
+    horizon = (predictions.c.target_date - base.c.business_date).label("horizon_days")
+    buy_error = func.abs(predictions.c.predicted_price - actual.c.buy_price)
+    sell_error = func.abs(predictions.c.predicted_sell_price - actual.c.sell_price)
+    query = select(
+        ml_models.c.model_name, ml_models.c.version, horizon,
+        func.count(buy_error).label("buy_samples"), func.avg(buy_error).label("buy_mae"),
+        func.count(sell_error).label("sell_samples"), func.avg(sell_error).label("sell_mae"),
+    ).select_from(predictions).join(ml_models, predictions.c.model_id == ml_models.c.id).join(
+        base, predictions.c.base_price_id == base.c.id,
+    ).join(actual, predictions.c.actual_price_id == actual.c.id).where(
+        predictions.c.publication_date.is_not(None),
+    ).group_by(ml_models.c.model_name, ml_models.c.version, horizon).order_by(horizon, ml_models.c.model_name)
+    return [LiveEvaluation.model_validate(row) for row in db.execute(query).mappings()]
 
 
 def evaluated_models(db: DBSession):

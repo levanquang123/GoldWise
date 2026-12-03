@@ -1,19 +1,23 @@
 import argparse
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from sqlalchemy import func, select, text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.app.database import DatabaseConfigError, create_database_engine
 from backend.app.market import VIETNAM
+from backend.app.tables import forecast_daily_fetches, market_prices
+from backend.jobs.collect_market import sjc_product_id
 from backend.jobs.import_igold_history import MissingDailyClose, store_history
-from backend.jobs.manage_forecasts import publish, publish_comparisons, reconcile
+from backend.jobs.manage_forecasts import close_at, eligible_closes, publish_comparisons, publish_rolling, reconcile
 
 IGOLD_HISTORY_URL = "https://api.igoldvn.com/api/v1/public/prices/history"
 IGOLD_PRODUCT = "sjc-gold-bar-1l-hcm"
@@ -91,33 +95,82 @@ def production_time(engine: Engine) -> datetime:
         return connection.scalar(select(func.clock_timestamp())).astimezone(timezone.utc)
 
 
-def apply_daily_close(connection: Connection, target: date, history: dict, available_at: datetime) -> str:
+def in_morning_slot(scheduled_ms: int, now: datetime) -> bool:
+    scheduled = datetime.fromtimestamp(scheduled_ms / 1000, VIETNAM)
+    local = now.astimezone(VIETNAM)
+    return (scheduled.date() == local.date() and scheduled.hour == 9 and scheduled.minute == 30
+            and time(9, 30) <= local.time() < time(10))
+
+
+def reserve_fetch(connection: Connection, target: date, now: datetime) -> str:
+    day = target - timedelta(days=1)
+    product_id = sjc_product_id(connection)
+    existing = connection.execute(eligible_closes(product_id, now).where(
+        market_prices.c.business_date == day, market_prices.c.available_at >= close_at(day),
+    )).first()
+    if existing is not None:
+        return "stored"
+    command = insert(forecast_daily_fetches).values(publication_date=target).on_conflict_do_nothing().returning(
+        forecast_daily_fetches.c.publication_date,
+    )
+    return "reserved" if connection.scalar(command) is not None else "already_requested"
+
+
+def apply_daily_close(connection: Connection, target: date, history: dict, available_at: datetime) -> int:
     checked_at = connection.scalar(select(func.clock_timestamp()))
     if checked_at.astimezone(VIETNAM).date() != target:
         raise ValueError("the forecast target changed during the run")
+    return store_history(connection, history, available_at)
 
-    inserted = store_history(connection, history, available_at)
-    linked = reconcile(connection, now=checked_at)
-    forecast_id, outcome = publish(connection, now=checked_at)
-    if forecast_id is None:
-        raise ValueError(outcome)
-    comparisons = publish_comparisons(connection, forecast_id, now=checked_at)
-    return f"stored={inserted} linked={linked} forecast_id={forecast_id} {outcome}. {comparisons}"
+
+def publish_morning(engine: Engine, target: date, inserted: int) -> None:
+    with engine.begin() as connection:
+        checked_at = connection.scalar(select(func.clock_timestamp()))
+        if checked_at.astimezone(VIETNAM).date() != target:
+            raise ValueError("the forecast target changed during the run")
+        linked = reconcile(connection, now=checked_at)
+        forecast_id = publish_rolling(connection, checked_at)
+    print(f"status=complete target={target} stored={inserted} linked={linked} forecast_id={forecast_id}", flush=True)
+    if forecast_id is not None:
+        try:
+            with engine.begin() as connection:
+                comparisons = publish_comparisons(connection, forecast_id)
+            print(f"stage=comparison {comparisons}", flush=True)
+        except (OSError, ValueError, SQLAlchemyError) as error:
+            print(f"stage=comparison status=error type={type(error).__name__}", flush=True)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Check yesterday's iGold close and prepare today's SJC forecast")
+    parser = argparse.ArgumentParser(description="Check yesterday's iGold close and prepare SJC forecasts")
     parser.add_argument("--apply", action="store_true", help="Store the close, reconcile and publish in Supabase")
     parser.add_argument("--production-clock", action="store_true", help="Use Supabase time instead of the local clock")
+    parser.add_argument("--scheduled-ms", type=int, help="Scheduled 09:30 Vietnam instant as Unix milliseconds")
+    parser.add_argument("--input", type=Path, help="Validate an existing JSON response without calling iGold")
     args = parser.parse_args()
+    if args.apply and (args.scheduled_ms is None or args.input is not None):
+        parser.error("--apply requires --scheduled-ms and uses the scheduled source response")
+    if not args.apply and args.input is None:
+        parser.error("read-only validation requires --input pointing to a saved response")
     engine = None
     try:
-        if args.production_clock:
+        if args.production_clock or args.apply:
             engine = create_database_engine()
         started_at = production_time(engine) if engine is not None else datetime.now(timezone.utc)
         target = started_at.astimezone(VIETNAM).date()
         day = target - timedelta(days=1)
-        body = fetch_daily_close()
+        if args.apply:
+            if not in_morning_slot(args.scheduled_ms, started_at):
+                print("status=skipped outside the scheduled 09:30 window", flush=True)
+                return 3
+            with engine.begin() as connection:
+                reservation = reserve_fetch(connection, target, started_at)
+            if reservation == "already_requested":
+                print(f"status=already_requested target={target}", flush=True)
+                return 4
+            if reservation == "stored":
+                publish_morning(engine, target, 0)
+                return 0
+        body = args.input.read_bytes() if args.input is not None else fetch_daily_close()
         available_at = production_time(engine) if engine is not None else datetime.now(timezone.utc)
         if available_at.astimezone(VIETNAM).date() != target:
             raise ValueError("the forecast target changed during the download")
@@ -129,11 +182,9 @@ def main() -> int:
             print("status=checked mode=read-only")
             return 0
 
-        if engine is None:
-            engine = create_database_engine()
         with engine.begin() as connection:
-            result = apply_daily_close(connection, target, {day: (buy, sell)}, available_at)
-        print(f"status=complete target={target} {result}")
+            inserted = apply_daily_close(connection, target, {day: (buy, sell)}, available_at)
+        publish_morning(engine, target, inserted)
         return 0
     except MissingDailyClose as error:
         print(f"status=waiting_for_close date={day} detail={error}")

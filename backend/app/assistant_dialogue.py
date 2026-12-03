@@ -1,7 +1,9 @@
 """Interpret Vietnamese account questions without giving the model access to account data."""
 
 import json
+import re
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from http.client import HTTPException
 from typing import Literal
 from uuid import UUID
@@ -12,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from backend.app import ollama_tunnel
 from backend.app.assistant_queries import answer_query, realized_in_period, vnd
+from backend.app.forecasts import upcoming_forecasts
 from backend.app.market import SJC_PRODUCT, VIETNAM, domestic_status, latest_domestic
 from backend.app.tables import products, users
 from backend.app.trade_chat_amounts import normalized
@@ -46,6 +49,82 @@ PERIODS = {
     "this_year": "nam nay", "last_year": "nam truoc",
 }
 DIRECTIONS = {"both": "", "buy": "mua", "sell": "ban"}
+PRICE_QUESTION = re.compile(r"\b(du bao|gia (?:vang|sjc|mua|ban)|co nen (?:mua|ban)|"
+                            r"(?:vang|sjc) (?:hom nay|ngay mai)|(?:hom nay|ngay mai).*bao nhieu tien)\b")
+PRICE_FOLLOW_UP = re.compile(r"^(?:(?:the |vay )?con )?(hom nay|ngay mai|mai|bay gio)[?!. ]*$")
+TRADE_AMOUNT = re.compile(r"\b\d+(?:[,.]\d+)?\s*(chi|luong|gram|trieu|nghin)\b")
+OTHER_PERIOD = re.compile(r"\b(hom qua|hom kia|ngay kia|ngay mot|"
+                          r"(?:tuan|thang) (?:toi|sau|truoc))\b|\d{1,2}/\d{1,2}")
+PRIVATE_QUERY = re.compile(r"\b(tai san|danh muc|giao dich|gia von|lich su|lai lo|loi nhuan|da mua|da ban)\b")
+
+
+def quote_lines(buy: Decimal, sell: Decimal | None, side: str) -> str:
+    lines = []
+    if side in {"both", "buy"}:
+        lines.append(f"- Cửa hàng mua vào: {vnd(buy)}/lượng")
+    if side in {"both", "sell"}:
+        lines.append(f"- Cửa hàng bán ra: {vnd(sell)}/lượng" if sell is not None
+                     else "- Cửa hàng bán ra: Chưa có dự báo.")
+    return "\n".join(lines)
+
+
+def current_quote(db: Session, now: datetime, side: str = "both") -> str:
+    product = db.scalar(select(products.c.id).where(*(products.c[key] == value for key, value in SJC_PRODUCT.items())))
+    quote = latest_domestic(db, [product], now).get(product) if product else None
+    if quote is None or quote.observed_at is None or domestic_status(quote, now) != "current":
+        return "Mình chưa có báo giá SJC TP.HCM đủ mới. Bạn có thể kiểm tra lại ở mục Thị trường."
+    updated = quote.observed_at.astimezone(VIETNAM)
+    return (f"**Báo giá vàng miếng SJC tại TP.HCM** · {updated:%H:%M %d/%m/%Y} (giờ Việt Nam)\n"
+            f"{quote_lines(quote.buy_price, quote.sell_price, side)}\nNguồn {quote.source}.")
+
+
+def price_answer(db: Session, messages: list[str], now: datetime) -> str | None:
+    last = " ".join(normalized(messages[-1]).split())
+    follow_up = PRICE_FOLLOW_UP.fullmatch(last)
+    question = normalized(messages[-2]) if follow_up and len(messages) > 1 else last
+    if not PRICE_QUESTION.search(question) or PRIVATE_QUERY.search(question):
+        return None
+    if TRADE_AMOUNT.search(question) and not re.search(r"\?|\b(bao nhieu|du bao|co nen)\b", question):
+        return None
+    if re.search(r"\b(vang nhan|trang suc|pnj|doji|bao tin|xau|vang the gioi|ha noi)\b", question):
+        return "Mình tra cứu giá vàng miếng SJC tại TP.HCM. Bạn có thể xem các báo giá khác ở mục Thị trường."
+    period = last if follow_up else question
+    if OTHER_PERIOD.search(period):
+        return "Mình có thể tra báo giá SJC hiện tại và dự báo giá chốt hôm nay hoặc ngày mai."
+    tomorrow = bool(re.search(r"\b(ngay mai|mai)\b", period))
+    today = "hom nay" in period
+    forecast_requested = bool(re.search(r"\b(du bao|cuoi ngay|gia chot)\b", question))
+    advice = "co nen" in question
+    dealer_buy = "mua vao" in question
+    dealer_sell = "ban ra" in question
+    buy = bool(re.search(r"\bmua\b", question))
+    sell = bool(re.search(r"\bban\b", question))
+    side = "both"
+    if dealer_buy != dealer_sell:
+        side = "buy" if dealer_buy else "sell"
+    elif buy != sell:
+        side = "sell" if buy else "buy"
+
+    sections = []
+    if ((not forecast_requested and (today or not tomorrow))
+            or any(term in last for term in ("hien tai", "bay gio", "luc nay"))):
+        sections.append(current_quote(db, now, side))
+    if tomorrow or forecast_requested:
+        for index, day in enumerate(upcoming_forecasts(db, now)):
+            if (index == 1 and not tomorrow) or (index == 0 and tomorrow and not (today and forecast_requested)):
+                continue
+            label = f"Dự báo giá chốt SJC TP.HCM ngày {day.target_date:%d/%m/%Y}"
+            if day.forecast is None:
+                sections.append(f"{label} chưa được phát hành.")
+                continue
+            row = day.forecast
+            issued = row.issued_at.astimezone(VIETNAM)
+            sections.append(f"**{label}**\n{quote_lines(row.predicted_price, row.predicted_sell_price, side)}\n"
+                            f"Mô hình Naive · iGold chốt ngày {row.base_date:%d/%m/%Y} · "
+                            f"Phát hành {issued:%H:%M %d/%m/%Y} (giờ Việt Nam).")
+    if tomorrow or forecast_requested or advice:
+        sections.append("Dữ liệu chỉ để tham khảo khi bạn cân nhắc mua bán.")
+    return "\n\n".join(sections)
 
 
 def classify(messages: list[str], access: tuple[str, str]) -> Dialogue:
@@ -82,15 +161,7 @@ def answer(db: Session, user_id: UUID, intent: Dialogue, today: date) -> str:
                 "Mình chỉ biết thông tin được cung cấp trong tài khoản bạn đang đăng nhập."
             )
         case "market":
-            product = db.scalar(select(products.c.id).where(*(products.c[key] == value for key, value in SJC_PRODUCT.items())))
-            now = datetime.now(timezone.utc)
-            quote = latest_domestic(db, [product], now).get(product) if product else None
-            if quote is None or domestic_status(quote, now) != "current" or quote.observed_at is None:
-                return "Mình chưa có báo giá SJC TP.HCM đủ mới để trả lời. Bạn có thể kiểm tra lại ở mục Thị trường."
-            updated = quote.observed_at.astimezone(VIETNAM)
-            return (f"**Vàng miếng SJC tại TP.HCM** · {updated:%H:%M %d/%m/%Y}\n"
-                    f"- Mua vào: {vnd(quote.buy_price)}/lượng\n- Bán ra: {vnd(quote.sell_price)}/lượng\n"
-                    f"Nguồn: {quote.source}")
+            return current_quote(db, datetime.now(timezone.utc))
         case "profit":
             return realized_in_period(db, user_id, period, today) if period else answer_query(db, user_id, ("profit", []), today)
         case "portfolio" | "history" | "statistics":

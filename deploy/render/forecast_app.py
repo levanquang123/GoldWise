@@ -47,7 +47,9 @@ def run_forecast(authorization, x_forecast_scheduled_at, *, verify_date=None, sh
     elif verify_date is not None:
         arguments = ["backend.jobs.replay_forecast", verify_date.isoformat()]
     elif getenv("FORECAST_PUBLISH_ENABLED") == "1":
-        arguments = ["backend.jobs.run_daily_forecast", "--production-clock", "--apply"]
+        if x_forecast_scheduled_at is None:
+            raise HTTPException(422, "Publication requires its scheduled timestamp")
+        arguments = ["backend.jobs.run_daily_forecast", "--apply", "--scheduled-ms", str(x_forecast_scheduled_at)]
     else:
         print("forecast-cron publication paused", flush=True)
         return {"status": "paused"}
@@ -66,8 +68,10 @@ def run_forecast(authorization, x_forecast_scheduled_at, *, verify_date=None, sh
         print(f"forecast-cron {invocation} exit_code={result.returncode}", flush=True)
         if result.returncode == 2 and verify_date is None:
             return {"status": "waiting_for_close"}
-        if shadow and result.returncode == 3:
+        if result.returncode == 3 and verify_date is None:
             return {"status": "skipped"}
+        if result.returncode == 4 and not shadow and verify_date is None:
+            return {"status": "already_requested"}
         if result.returncode != 0:
             raise HTTPException(503, "Forecast job failed")
         return {"status": "verified" if verify_date is not None else "ok"}

@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 
 from backend.app.database import create_database_engine
 from backend.app.evaluation import RUN_ID
@@ -29,7 +29,10 @@ def replay(target: date, bundle: Path | None) -> None:
                 ml_models.c.model_name, ml_models.c.artifact_path, ml_models.c.feature_config,
             ).join(ml_models, predictions.c.model_id == ml_models.c.id).where(
                 predictions.c.product_id == product_id, predictions.c.target_date == target,
+                or_(predictions.c.publication_date.is_(None), predictions.c.publication_date == target),
                 ml_models.c.version == RUN_ID, ml_models.c.model_name.in_(("linear", "xgboost_v1")),
+            ).distinct(ml_models.c.model_name).order_by(
+                ml_models.c.model_name, predictions.c.issued_at.desc(), predictions.c.id.desc(),
             )).all()
             if {row.model_name for row in forecasts} != {"linear", "xgboost_v1"} or len(forecasts) != 2:
                 raise ValueError("Expected both published comparison forecasts")

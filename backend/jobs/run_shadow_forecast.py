@@ -6,7 +6,7 @@ from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -71,9 +71,10 @@ def report(connection, product_id, now):
     actual = market_prices.alias("shadow_actual")
     updated = select(predictions.c.predicted_price).join(ml_models, predictions.c.model_id == ml_models.c.id).where(
         predictions.c.product_id == forecasts.product_id, predictions.c.target_date == forecasts.target_date,
+        or_(predictions.c.publication_date.is_(None), predictions.c.publication_date == forecasts.target_date),
         predictions.c.issued_at >= forecasts.cutoff_at, predictions.c.issued_at <= now,
         ml_models.c.model_name == NAIVE, ml_models.c.version == RUN_ID,
-    ).correlate(shadow_forecasts).scalar_subquery()
+    ).order_by(predictions.c.issued_at.desc(), predictions.c.id.desc()).limit(1).correlate(shadow_forecasts).scalar_subquery()
     rows = connection.execute(select(shadow_forecasts, actual.c.buy_price.label("actual_price"),
                                      updated.label("updated_price")).outerjoin(actual, and_(
         actual.c.product_id == forecasts.product_id, actual.c.source == IGOLD,

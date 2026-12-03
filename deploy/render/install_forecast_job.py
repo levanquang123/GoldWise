@@ -1,10 +1,9 @@
-"""Install the job source and model bundle supplied as Render Secret Files."""
+"""Install the model bundle supplied as a Render Secret File."""
 
 import base64
 import json
 from argparse import ArgumentParser
 from pathlib import Path
-from shutil import copyfile
 
 
 def install(secrets: Path, root: Path) -> None:
@@ -17,8 +16,6 @@ def install(secrets: Path, root: Path) -> None:
     artifacts.mkdir(parents=True, exist_ok=True)
     for name, content in decoded.items():
         (artifacts / name).write_bytes(content)
-    for name in ("import_igold_history.py", "run_daily_forecast.py", "replay_forecast.py"):
-        copyfile(secrets / name, root / "backend/jobs" / name)
 
 
 if __name__ == "__main__":

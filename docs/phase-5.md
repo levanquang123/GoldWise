@@ -1,6 +1,13 @@
 # GoldWise giai đoạn 5 — Dự báo và đánh giá
 
-## Cách phát hành dự báo
+## Dự báo công khai từ revision 0009
+
+- Lượt 09:30 giờ Việt Nam dùng tối đa một phản hồi iGold mỗi ngày và chốt giá của D−1. Naive giữ nguyên từng phía giá để dự báo D, D+1 và D+2. Giá chốt đã lưu hợp lệ có thể dùng lại. Nếu nguồn thiếu D−1, giữ các phiên bản đã có. Mỗi bản lưu giờ và ngày phát hành theo lịch Việt Nam, giá chốt tham chiếu, ngày mục tiêu và cả hai giá dự báo. Khóa phiên bản theo mô hình, sản phẩm, ngày mục tiêu và ngày phát hành. Gọi lại trong cùng ngày giữ nguyên các bản đã lưu.
+- `GET /api/v1/forecasts/upcoming` trả hai ngày mục tiêu tính theo giờ Việt Nam. Với mỗi ngày, API chọn bản Naive mới nhất đã phát hành hoặc trả `forecast: null`. Ngày D+2 trở thành dự phòng cho mục ngày mai sau khi qua nửa đêm. `/forecasts/latest` tiếp tục trả một bản chính gần nhất tính đến hôm nay. `/forecasts/history` trả cả các bản phát hành khác nhau của cùng ngày mục tiêu khi ngày đó đã vào cửa sổ hiển thị. Các trường giá cũ vẫn có nghĩa là giá cửa hàng mua vào. Các trường bổ sung gồm `publication_date`, `base_sell_price`, `predicted_sell_price`, `actual_sell_price` và `absolute_sell_error`. Dự báo cũ có thể thiếu giá bán ra.
+- Đối chiếu gắn giá chốt iGold đã có sau mốc ngày mục tiêu kết thúc vào từng bản còn chờ. `GET /api/v1/evaluation/live` báo số mẫu và MAE riêng cho giá mua vào, bán ra theo mô hình và số ngày lịch tính từ ngày tham chiếu. Các số liệu này chỉ dùng phiên bản thuộc lịch mới đã gắn giá thực tế. Bảng backtest vẫn trình bày kết quả V1 đã lưu cho giá mua vào kỳ kế tiếp. Hồi quy tuyến tính và XGBoost V1 tiếp tục dự báo so sánh đúng phía giá và kỳ đã kiểm chứng. Các kỳ và phía còn lại chỉ dùng Naive. [Kết quả V1](phase-4.md)
+- `POST /api/v1/trade-assistant/prices` tra cứu công khai báo giá SJC đủ mới hoặc hai ngày dự báo. Cùng logic xử lý câu hỏi về giá trong chat đăng nhập, kể cả khi Ollama ngoại tuyến. Chat hiển thị giá cửa hàng bán ra khi người dùng hỏi mua, giá cửa hàng mua vào khi hỏi bán. Báo giá hiện tại và dự báo giá chốt có nhãn riêng, giờ và nguồn đi kèm. Dữ liệu danh mục, bản nháp và thao tác giao dịch vẫn yêu cầu tài khoản.
+
+## Cách phát hành trước revision 0009
 
 GoldWise giữ **Naive** làm dự báo chính và dùng nó để tính tác động lên tài sản. Naive có MAE thấp nhất trên validation của lần chạy `sjc-v1-20261125`. Giá dự báo bằng giá **SJC mua vào chốt ngày iGold** của cùng nhóm vàng miếng 1L/10L/1KG ở TP.HCM tại ngày liền trước.
 

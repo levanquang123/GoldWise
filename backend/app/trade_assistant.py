@@ -220,10 +220,24 @@ def availability(_: CurrentUser, response: Response) -> dict[str, str | bool | N
     return state
 
 
+@router.post("/prices")
+def price_chat(body: ChatInput, db: DBSession, response: Response) -> ChatReply:
+    response.headers["Cache-Control"] = "no-store"
+    if answer := assistant_dialogue.price_answer(db, body.messages, datetime.now(VIETNAM)):
+        return ChatReply(reply=answer)
+    return ChatReply(reply="Bạn có thể hỏi giá vàng miếng SJC TP.HCM hiện tại hoặc dự báo giá chốt hôm nay và ngày mai.",
+                     accepted=False)
+
+
 @router.post("")
 def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Response) -> ChatReply:
     response.headers["Cache-Control"] = "no-store"
     messages = body.messages
+    if IDENTIFIERS.search(normalized(" ".join(messages))):
+        return ChatReply(reply="Vui lòng bỏ email, liên kết hoặc số nhận dạng khỏi tin nhắn.", accepted=False)
+    now = datetime.now(VIETNAM)
+    if answer := assistant_dialogue.price_answer(db, messages, now):
+        return ChatReply(reply=answer)
     local = ollama_enabled()
     access = ollama_tunnel.credentials()
     portfolio = local or hosted_portfolio_enabled()
@@ -232,9 +246,7 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
     key = configured_key()
     if not portfolio and not key:
         raise HTTPException(503, "Trợ lý AI chưa được bật.")
-    if IDENTIFIERS.search(normalized(" ".join(messages))):
-        return ChatReply(reply="Vui lòng bỏ email, liên kết hoặc số nhận dạng khỏi tin nhắn.", accepted=False)
-    today = datetime.now(VIETNAM).date()
+    today = now.date()
     if portfolio:
         last = normalized(messages[-1]).strip()
         if last.rstrip(".!") in {"huy ban nhap", "bo ban nhap", "bat dau lai"}:

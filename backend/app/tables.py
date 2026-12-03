@@ -82,10 +82,16 @@ predictions = Table(
     Column("product_id", Uuid),
     Column("base_price_id", BigInteger),
     Column("predicted_price", Numeric(20, 2)),
+    Column("predicted_sell_price", Numeric(20, 2)),
+    Column("publication_date", Date),
     Column("issued_at", DateTime(timezone=True), server_default=FetchedValue()),
     Column("target_date", Date),
     Column("target_at", DateTime(timezone=True)),
     Column("actual_price_id", BigInteger),
+)
+forecast_daily_fetches = Table(
+    "forecast_daily_fetches", metadata,
+    Column("publication_date", Date, primary_key=True),
 )
 shadow_forecasts = Table(
     "shadow_forecasts", metadata,

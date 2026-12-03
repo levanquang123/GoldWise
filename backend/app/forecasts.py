@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from os import getenv
 from typing import Annotated, Literal
@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from backend.app.auth import CurrentUser
 from backend.app.database import DBSession
 from backend.app.ledger import GRAMS_PER_UNIT
-from backend.app.market import SJC_PRODUCT, domestic_status, latest_domestic
+from backend.app.market import SJC_PRODUCT, VIETNAM, domestic_status, latest_domestic
 from backend.app.tables import market_prices, ml_models, predictions, products, shadow_forecasts
 from backend.app.transactions import money, positions
 
@@ -28,12 +28,17 @@ class Forecast(BaseModel):
     source: str
     base_date: date
     base_price: Decimal
+    base_sell_price: Decimal
     predicted_price: Decimal
+    predicted_sell_price: Decimal | None
+    publication_date: date | None
     issued_at: datetime
     target_date: date
     target_at: datetime
     actual_price: Decimal | None
+    actual_sell_price: Decimal | None
     absolute_error: Decimal | None
+    absolute_sell_error: Decimal | None
     status: Literal["active", "awaiting_actual", "settled"]
 
 
@@ -55,14 +60,21 @@ class ShadowForecast(BaseModel):
     candidate_price: Decimal
 
 
+class ForecastDay(BaseModel):
+    target_date: date
+    forecast: Forecast | None
+
+
 def history(db: Session, now: datetime, limit: int, *, active_only: bool = False,
-            primary_only: bool = False) -> list[Forecast]:
+            primary_only: bool = False, latest_for_days: tuple[date, ...] = (),
+            through: date | None = None) -> list[Forecast]:
     base = market_prices.alias("forecast_base")
     actual = market_prices.alias("forecast_actual")
     query = (
         select(predictions, ml_models.c.model_name, ml_models.c.version,
                base.c.source, base.c.business_date.label("base_date"), base.c.buy_price.label("base_price"),
-               actual.c.buy_price.label("actual_price"))
+               base.c.sell_price.label("base_sell_price"), actual.c.buy_price.label("actual_price"),
+               actual.c.sell_price.label("actual_sell_price"))
         .select_from(predictions)
         .join(ml_models, predictions.c.model_id == ml_models.c.id)
         .join(base, predictions.c.base_price_id == base.c.id)
@@ -76,10 +88,16 @@ def history(db: Session, now: datetime, limit: int, *, active_only: bool = False
         query = query.where(predictions.c.target_at > now)
     if primary_only:
         query = query.where(ml_models.c.feature_config["selected"].as_boolean().is_(True))
+    if latest_for_days:
+        query = query.where(predictions.c.target_date.in_(latest_for_days)).distinct(predictions.c.target_date)
+    if through is not None:
+        query = query.where(predictions.c.target_date <= through)
     return [
         Forecast.model_validate({
             **row,
             "absolute_error": abs(row.predicted_price - row.actual_price) if row.actual_price is not None else None,
+            "absolute_sell_error": abs(row.predicted_sell_price - row.actual_sell_price)
+            if row.predicted_sell_price is not None and row.actual_sell_price is not None else None,
             "status": "settled" if row.actual_price is not None else
             "active" if row.target_at > now else "awaiting_actual",
         })
@@ -87,15 +105,30 @@ def history(db: Session, now: datetime, limit: int, *, active_only: bool = False
     ]
 
 
+def upcoming_forecasts(db: Session, now: datetime) -> list[ForecastDay]:
+    today = now.astimezone(VIETNAM).date()
+    days = (today, today + timedelta(days=1))
+    rows = history(db, now, len(days), primary_only=True, latest_for_days=days)
+    by_day = {row.target_date: row for row in rows}
+    return [ForecastDay(target_date=day, forecast=by_day.get(day)) for day in days]
+
+
+@router.get("/forecasts/upcoming")
+def forecast_upcoming(db: DBSession) -> list[ForecastDay]:
+    return upcoming_forecasts(db, datetime.now(timezone.utc))
+
+
 @router.get("/forecasts/latest")
 def latest_forecast(db: DBSession) -> Forecast | None:
-    rows = history(db, datetime.now(timezone.utc), 1, primary_only=True)
+    now = datetime.now(timezone.utc)
+    rows = history(db, now, 1, primary_only=True, through=now.astimezone(VIETNAM).date())
     return rows[0] if rows else None
 
 
 @router.get("/forecasts/history")
 def forecast_history(db: DBSession, limit: Annotated[int, Query(ge=1, le=100)] = 20) -> list[Forecast]:
-    return history(db, datetime.now(timezone.utc), limit)
+    now = datetime.now(timezone.utc)
+    return history(db, now, limit, through=now.astimezone(VIETNAM).date() + timedelta(days=1))
 
 
 @router.get("/forecasts/shadow", include_in_schema=False)
@@ -119,7 +152,7 @@ def forecast_shadow(user_id: CurrentUser, db: DBSession, response: Response) -> 
 @router.get("/portfolio/forecast-impact")
 def forecast_impact(user_id: CurrentUser, db: DBSession) -> Impact:
     now = datetime.now(timezone.utc)
-    rows = history(db, now, 1, active_only=True, primary_only=True)
+    rows = history(db, now, 1, active_only=True, primary_only=True, latest_for_days=(now.astimezone(VIETNAM).date(),))
     if not rows:
         return Impact(status="no_forecast")
     forecast = rows[0]
