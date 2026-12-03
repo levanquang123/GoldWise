@@ -61,7 +61,7 @@ def ollama_enabled() -> bool:
 
 
 def hosted_portfolio_enabled() -> bool:
-    return get_setting("GOLDWISE_AI_MODE") == "portfolio"
+    return get_setting("GOLDWISE_AI_MODE") in {"portfolio", "groq"}
 
 
 def require_portfolio() -> None:

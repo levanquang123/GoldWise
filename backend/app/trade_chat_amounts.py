@@ -25,6 +25,12 @@ def normalized(message: str) -> str:
                    if not unicodedata.combining(ch)).replace("đ", "d").replace("−", "-")
 
 
+def trade_directions(message: str) -> set[str]:
+    # The Vietnamese pronoun "bạn" becomes "ban" after accent removal.
+    text = re.sub(r"\bbạn\b", "", unicodedata.normalize("NFC", message), flags=re.IGNORECASE)
+    return set(re.findall(r"\b(mua|ban(?!\s+(?:oi|giup|ghi|co the)\b))\b", normalized(text)))
+
+
 def amount(match: re.Match) -> Decimal | None:
     raw = match["amount"]
     factor = {"trieu": 1_000_000, "tr": 1_000_000, "nghin": 1000, "ngan": 1000, "k": 1000}.get(match["scale"], 1)

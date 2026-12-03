@@ -228,7 +228,7 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
   onExpand: () => void; onMinimize: () => void
   onSave: (body: object) => void; onChanged: () => void; onCancel: () => void; onExpired: () => void
 }) {
-  type Provider = 'ollama' | 'portfolio' | 'gemini' | 'prices'
+  type Provider = 'ollama' | 'portfolio' | 'gemini' | 'groq' | 'prices'
   const [provider, setProvider] = useState<Provider | undefined>(accountId ? undefined : 'prices')
   const [aiOnline, setAiOnline] = useState<boolean>()
   const [inferenceVerified, setInferenceVerified] = useState(false)
@@ -255,8 +255,10 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
     }).then(result => {
       if (!controller.signal.aborted) {
         setProvider(result.provider ?? 'prices')
-        setAiOnline(result.ai_online)
-        setInferenceVerified(Boolean(result.inference_verified))
+        if (result.provider !== 'groq' || typeof result.ai_online === 'boolean') {
+          setAiOnline(result.ai_online)
+          setInferenceVerified(Boolean(result.inference_verified))
+        }
       }
     }).catch(() => {
       if (!controller.signal.aborted) {
@@ -416,7 +418,8 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
       <div className="assistant-heading"><h2 id="assistant-heading">Trợ lý GoldWise</h2>
         <span role="status" className={aiOnline ? 'assistant-online' : ''}>
           {provider === 'prices' ? 'Tra cứu giá SJC' : aiOnline === true
-            ? (inferenceVerified ? 'AI Online · đã phản hồi' : 'AI đã kết nối') : aiOnline === false ? 'AI Offline · chế độ cơ bản' : 'Trợ lý tài sản'}
+            ? (inferenceVerified ? 'AI Online · đã phản hồi' : 'AI đã kết nối') : aiOnline === false
+              ? (provider === 'groq' ? 'Chế độ cơ bản' : 'AI Offline · chế độ cơ bản') : 'Trợ lý tài sản'}
         </span>
       </div>
       <div className="assistant-header-actions">
@@ -450,6 +453,7 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
         </div>}
         {provider === 'ollama' && <p>Ollama xử lý câu ghi giao dịch trên máy đang chạy GoldWise.</p>}
         {provider === 'gemini' && <p>Nội dung bạn gửi được chuyển tới Gemini để hiểu giao dịch.</p>}
+        {provider === 'groq' && <p>Groq xử lý câu hỏi cần AI. GoldWise giữ số liệu tài khoản ở máy chủ. Vui lòng bỏ thông tin nhận dạng khi nhập.</p>}
         <form className="assistant-composer" onSubmit={event => void send(event)}>
           <label aria-label="Tin nhắn"><textarea ref={composer} aria-label="Tin nhắn" onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -467,7 +471,7 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
         {error && <p className="error" role="alert">{error}</p>}
         {retry && <button type="button" className="secondary" disabled={pending || busy || Boolean(input.trim())}
           onClick={() => void ask(retry, true)}>Thử lại tin nhắn</button>}
-        {provider === 'portfolio' && !newTrade && !target && !review && <details className="assistant-trade-actions">
+        {(provider === 'portfolio' || provider === 'groq') && !newTrade && !target && !review && <details className="assistant-trade-actions">
           <summary>Ghi giao dịch thủ công</summary>
           <div className="actions">
           <button type="button" className="secondary" disabled={actionDisabled} onClick={() => setNewTrade('BUY')}>Tạo bản nháp mua</button>

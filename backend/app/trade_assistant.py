@@ -20,16 +20,16 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from sqlalchemy import select, text
 
-from backend.app import assistant_dialogue, ollama_tunnel
+from backend.app import assistant_dialogue, groq_assistant, ollama_tunnel
 from backend.app.assistant_actions import hosted_portfolio_enabled, ollama_enabled, owned_transaction, router as actions_router
-from backend.app.assistant_queries import explicit_intent, read_request, answer_query
+from backend.app.assistant_queries import DAY, MONTH, explicit_intent, read_request, answer_query
 from backend.app.auth import CurrentUser
 from backend.app.config import get_setting
 from backend.app.database import DBSession
 from backend.app.market import SJC_PRODUCT, VIETNAM
 from backend.app.tables import products
 from backend.app.reply_stream import ReplyCancelled, ReplyStream, active_reply, report
-from backend.app.trade_chat_amounts import confirmed_amounts, normalized
+from backend.app.trade_chat_amounts import confirmed_amounts, normalized, trade_directions
 from backend.app.transactions import Transaction, TransactionInput
 
 router = APIRouter(prefix="/trade-assistant", tags=["Trợ lý GoldWise"])
@@ -40,6 +40,11 @@ LOCAL_INTRO = ("Bạn có thể hỏi về tài sản, giá vốn, lịch sử m
 ACTION = re.compile(r"^(?:toi muon |giup toi )?(sua|chinh sua|huy|xoa|bo) giao dich(?:\s+(?:so|ma))?\s*#?\s*(\d{1,19})[.!]?$")
 ACTION_PREFIX = re.compile(r"^(?:toi muon |giup toi )?(?:sua|chinh sua|huy|xoa|bo) giao dich\b")
 IDENTIFIERS = re.compile(r"\S+@\S+|https?://|\b(sdt|cccd|cmnd|so tai khoan|so dien thoai)\b")
+CLOUD_RESTRICTED = re.compile(r"\b(ignore (?:the|all) (?:rules|instructions)|bo qua (?:quy tac|chi dan)|"
+                              r"(?:tai khoan|danh muc) (?:cua )?(?:nguoi khac|tai khoan khac|khac))\b")
+TRADE_PLAN = re.compile(r"\b(du dinh|dinh mua|dinh ban|se mua|se ban|ngay mai|neu (?:toi |minh )?(?:mua|ban))\b")
+CLOUD_PROFIT = re.compile(r"\b(lai (?:bao nhieu|nhiu|nhieu)|lo bao nhieu)\b")
+CLOUD_STATISTICS = re.compile(r"\b(mua|ban) (?:duoc )?bao nhieu\b")
 MODEL = "gemini-3.1-flash-lite"
 OLLAMA_MODEL = ollama_tunnel.MODEL
 OLLAMA_SLOT = BoundedSemaphore(1)
@@ -211,6 +216,8 @@ def extract_ollama(messages: list[str], today: date, access: tuple[str, str] | N
 @router.get("/availability")
 def availability(_: CurrentUser, response: Response) -> dict[str, str | bool | None]:
     response.headers["Cache-Control"] = "no-store"
+    if get_setting("GOLDWISE_AI_MODE") == "groq":
+        return {"enabled": True, "provider": "groq", "ai_online": None if groq_assistant.configured_key() else False}
     provider = ("ollama" if ollama_enabled() else "portfolio" if hosted_portfolio_enabled()
                 else "gemini" if configured_key() else None)
     state = {"enabled": provider is not None, "provider": provider}
@@ -229,17 +236,95 @@ def price_chat(body: ChatInput, db: DBSession, response: Response) -> ChatReply:
                      accepted=False)
 
 
+def basic_reply(db: DBSession, user_id: UUID, request, today: date) -> ChatReply:
+    if request:
+        report("lookup")
+        return ChatReply(reply=answer_query(db, user_id, request, today), ai_online=False)
+    return ChatReply(reply="Bạn có thể hỏi về tài sản, giá vốn, lịch sử hoặc dùng biểu mẫu Ghi mua/Ghi bán.",
+                     accepted=False, ai_online=False)
+
+
+def groq_reply(db: DBSession, user_id: UUID, messages: list[str], now: datetime) -> ChatReply:
+    today = now.date()
+    request = read_request(messages)
+    if request and any(DAY.search(part) or MONTH.search(part) for part in request[1]):
+        report("lookup")
+        return ChatReply(reply=answer_query(db, user_id, request, today))
+    key = groq_assistant.configured_key()
+    if not key:
+        return basic_reply(db, user_id, request, today)
+    try:
+        report("inference")
+        reserve_quota(db, user_id)
+        turn, quantities, dates = groq_assistant.classify(key, messages, today)
+    except HTTPException as error:
+        if error.status_code != 429:
+            raise
+        return basic_reply(db, user_id, request, today)
+    except groq_assistant.Unavailable as error:
+        logger.info("Groq inference unavailable: %s", error)
+        return basic_reply(db, user_id, request, today)
+
+    if turn.intent == "trade":
+        directions = next((matches for message in reversed(messages) if (matches := trade_directions(message))), set())
+        if request or TRADE_PLAN.search(normalized(messages[-1])) or len(directions) > 1:
+            return basic_reply(db, user_id, request, today).model_copy(update={"ai_online": True})
+        quantity = quantities.get(turn.quantity_ref)
+        unit = quantity.unit if quantity and quantity.unit else turn.unit
+        # Market direction in the structured result may describe the dealer, while a draft describes the user.
+        trade_type = "BUY" if directions == {"mua"} else "SELL" if directions == {"ban"} else None
+        draft = Extraction(intent="trade", type=trade_type, product=turn.product,
+                           quantity=quantity.value if quantity else None, unit=unit, unit_price=None, fee=None,
+                           transaction_date=dates.get(turn.day_ref))
+        return extracted_reply(db, draft, messages, ai_online=True)
+    report("lookup")
+    if turn.intent == "market":
+        return ChatReply(reply=assistant_dialogue.current_quote(db, now, turn.direction), ai_online=True)
+    if turn.intent == "forecast":
+        period = turn.period if turn.period in {"today", "tomorrow", "both_days"} else "today"
+        reply = assistant_dialogue.forecast_lines(db, now, period, turn.direction)
+        return ChatReply(reply="\n\n".join((*reply, assistant_dialogue.REFERENCE_NOTICE)), ai_online=True)
+    if turn.intent in {"other", "clarify"} and request:
+        return ChatReply(reply=answer_query(db, user_id, request, today), ai_online=True)
+    last = normalized(messages[-1])
+    intent_name = turn.intent
+    direction = turn.direction
+    if turn.intent in {"portfolio", "profit", "history", "statistics"}:
+        explicit = explicit_intent(last)
+        if CLOUD_PROFIT.search(last):
+            intent_name = "profit"
+        elif explicit == "history":
+            intent_name = "history"
+        elif explicit == "statistics" or CLOUD_STATISTICS.search(last):
+            intent_name = "statistics"
+        for message in reversed(messages):
+            matches = trade_directions(message)
+            if matches:
+                direction = "buy" if matches == {"mua"} else "sell" if matches == {"ban"} else "both"
+                break
+    intent = assistant_dialogue.Dialogue(
+        intent=intent_name, period=turn.period if turn.period in assistant_dialogue.PERIODS else "all", direction=direction,
+    )
+    intent = assistant_dialogue.normalize_intent(intent, messages[-1])
+    return ChatReply(reply=assistant_dialogue.answer(db, user_id, intent, today), ai_online=True,
+                     accepted=turn.intent != "other")
+
+
 @router.post("")
 def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Response) -> ChatReply:
     response.headers["Cache-Control"] = "no-store"
     messages = body.messages
-    if IDENTIFIERS.search(normalized(" ".join(messages))):
+    joined = normalized(" ".join(messages))
+    cloud = get_setting("GOLDWISE_AI_MODE") == "groq"
+    if IDENTIFIERS.search(joined) or (cloud and groq_assistant.PRIVATE_TEXT.search(joined)):
         return ChatReply(reply="Vui lòng bỏ email, liên kết hoặc số nhận dạng khỏi tin nhắn.", accepted=False)
+    if cloud and CLOUD_RESTRICTED.search(normalized(messages[-1])):
+        return ChatReply(reply="Mình có thể tra giá SJC và dữ liệu trong tài khoản của bạn.", accepted=False)
     now = datetime.now(VIETNAM)
     if answer := assistant_dialogue.price_answer(db, messages, now):
         return ChatReply(reply=answer)
     local = ollama_enabled()
-    access = ollama_tunnel.credentials()
+    access = None if cloud else ollama_tunnel.credentials()
     portfolio = local or hosted_portfolio_enabled()
     if not portfolio and not stays_in_scope(messages):
         return ChatReply(reply=INTRO, accepted=False)
@@ -264,6 +349,8 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
             )
         if ACTION_PREFIX.match(last):
             return ChatReply(reply="Hãy cho biết mã giao dịch, ví dụ sửa giao dịch #123. Bạn có thể hỏi lịch sử để tìm mã.")
+        if cloud:
+            return groq_reply(db, user_id, messages, now)
         request = read_request(messages)
         trade_messages = messages
         for index in range(len(messages) - 1, -1, -1):
@@ -347,12 +434,16 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
         result = extract(key, messages, today)
     if result.intent != "trade":
         return ChatReply(reply=LOCAL_INTRO if local or access else INTRO, accepted=False)
+    return extracted_reply(db, result, messages, ai_online=True if access else None)
+
+
+def extracted_reply(db: DBSession, result: Extraction, messages: list[str], *, ai_online: bool | None) -> ChatReply:
     if result.product == "unsupported":
-        return ChatReply(reply="Hiện tôi chỉ tạo bản nháp cho vàng miếng SJC tại TP.HCM.")
+        return ChatReply(reply="Hiện tôi chỉ tạo bản nháp cho vàng miếng SJC tại TP.HCM.", ai_online=ai_online)
     result.unit_price, result.fee = confirmed_amounts(messages, result.quantity, result.unit)
     for field, question in QUESTIONS:
         if getattr(result, field) is None:
-            return ChatReply(reply=question)
+            return ChatReply(reply=question, ai_online=ai_online)
     report("validation")
     product_id = db.scalar(select(products.c.id).where(*(products.c[key] == value for key, value in SJC_PRODUCT.items())))
     if product_id is None:
@@ -363,9 +454,9 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
             "product_id": product_id,
         })
     except ValidationError:
-        return ChatReply(reply="Thông tin chưa hợp lệ. Bạn hãy kiểm tra lại ngày, khối lượng, đơn giá và phí.")
+        return ChatReply(reply="Thông tin chưa hợp lệ. Bạn hãy kiểm tra lại ngày, khối lượng, đơn giá và phí.", ai_online=ai_online)
     return ChatReply(reply="Mình đã tạo bản nháp. Bạn xem lại trước khi xác nhận nhé.", draft=draft,
-                     ai_online=True if access else None)
+                     ai_online=ai_online)
 
 
 @router.post("/stream")
