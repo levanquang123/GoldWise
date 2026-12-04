@@ -90,7 +90,8 @@ def current_user_id(
             auth_sessions.c.token_hash == sha256(token.encode()).digest(),
             auth_sessions.c.expires_at > func.now(),
         ))
-        if user_id is None or (changes_data and request.headers.get("x-goldwise-account") != str(user_id)):
+        expected_account = request.headers.get("x-goldwise-account")
+        if user_id is None or ((changes_data or expected_account is not None) and expected_account != str(user_id)):
             raise unauthorized()
         return user_id
     return verify_bearer(credentials)

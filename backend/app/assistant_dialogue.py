@@ -102,7 +102,10 @@ REFERENCE_NOTICE = "Dữ liệu chỉ để tham khảo khi bạn cân nhắc mu
 def price_answer(db: Session, messages: list[str], now: datetime) -> str | None:
     last = " ".join(normalized(messages[-1]).split())
     follow_up = PRICE_FOLLOW_UP.fullmatch(last)
-    original = messages[-2] if follow_up and len(messages) > 1 else messages[-1]
+    original = messages[-1]
+    if follow_up:
+        original = next((message for message in reversed(messages[:-1])
+                         if not PRICE_FOLLOW_UP.fullmatch(normalized(message).strip())), original)
     question = " ".join(normalized(original).split())
     if not PRICE_QUESTION.search(question) or PRIVATE_QUERY.search(question):
         return None

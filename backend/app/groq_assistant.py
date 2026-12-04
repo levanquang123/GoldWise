@@ -130,10 +130,15 @@ def protect_messages(messages: list[str], today: date) -> tuple[list[str], dict[
 
 def classify(key: str, messages: list[str], today: date) -> tuple[Turn, dict[str, Quantity], dict[str, date]]:
     safe_messages, quantities, dates = protect_messages(messages, today)
+    context = json.dumps(safe_messages, ensure_ascii=False)
+    while len(safe_messages) > 1 and len(context.encode()) > 1600:
+        messages = messages[1:]
+        safe_messages, quantities, dates = protect_messages(messages, today)
+        context = json.dumps(safe_messages, ensure_ascii=False)
     payload = {
         "model": MODEL, "reasoning_effort": "low", "max_completion_tokens": 1024, "temperature": 0,
         "messages": [{"role": "system", "content": PROMPT},
-                     {"role": "user", "content": json.dumps(safe_messages, ensure_ascii=False)}],
+                     {"role": "user", "content": context}],
         "response_format": {"type": "json_schema", "json_schema": {
             "name": "goldwise_turn", "strict": True, "schema": Turn.model_json_schema(),
         }},

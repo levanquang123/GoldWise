@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from sqlalchemy import select, text
 
 from backend.app import assistant_dialogue, groq_assistant, ollama_tunnel
+from backend.app import chat_history
 from backend.app.chat_privacy import contains_private_text
 from backend.app.assistant_actions import hosted_portfolio_enabled, ollama_enabled, owned_transaction, router as actions_router
 from backend.app.assistant_queries import DAY, MONTH, explicit_intent, read_request, answer_query
@@ -99,6 +100,11 @@ class ChatInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     messages: Annotated[list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]],
                         Field(min_length=1, max_length=8)]
+
+
+class StreamInput(ChatInput):
+    conversation_id: UUID | None = None
+    expected_turns: Annotated[int, Field(ge=0, le=100)] | None = None
 
 
 class Extraction(BaseModel):
@@ -254,10 +260,14 @@ def groq_reply(db: DBSession, user_id: UUID, messages: list[str], now: datetime)
     key = groq_assistant.configured_key()
     if not key:
         return basic_reply(db, user_id, request, today)
+    name = chat_history.full_name(db, user_id)
+    provider_messages = [chat_history.safe_text(message, name) for message in messages]
+    if provider_messages[-1] != messages[-1]:
+        return ChatReply(reply="Vui lòng bỏ thông tin cá nhân khỏi tin nhắn.", accepted=False)
     try:
         report("inference")
         reserve_quota(db, user_id)
-        turn, quantities, dates = groq_assistant.classify(key, messages, today)
+        turn, quantities, dates = groq_assistant.classify(key, provider_messages, today)
     except HTTPException as error:
         if error.status_code != 429:
             raise
@@ -461,7 +471,7 @@ def extracted_reply(db: DBSession, result: Extraction, messages: list[str], *, a
 
 
 @router.post("/stream")
-async def stream_reply(body: ChatInput, user_id: CurrentUser, db: DBSession) -> StreamingResponse:
+async def stream_reply(body: StreamInput, user_id: CurrentUser, db: DBSession) -> StreamingResponse:
     async def events():
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
@@ -474,7 +484,25 @@ async def stream_reply(body: ChatInput, user_id: CurrentUser, db: DBSession) -> 
         def generate():
             token = active_reply.set(control)
             try:
-                answer = chat(body, user_id, db, Response())
+                messages = body.messages
+                resumed_lookup = False
+                if body.conversation_id is not None:
+                    current = chat_history.owned(db, user_id, body.conversation_id)
+                    if current["turns"] != body.expected_turns:
+                        raise HTTPException(409, "Cuộc trò chuyện vừa thay đổi. Hãy mở lại lịch sử.")
+                    if current["turns"] >= chat_history.MAX_TURNS:
+                        raise HTTPException(409, "Đã đủ 100 lượt. Hãy tạo cuộc trò chuyện mới.")
+                    if chat_history.lookup_follow_up(messages[-1]):
+                        context = chat_history.recent_context(db, user_id, body.conversation_id, current["turns"])
+                        if context:
+                            messages = [*context, messages[-1]]
+                            resumed_lookup = True
+                answer = chat(ChatInput(messages=messages), user_id, db, Response())
+                if resumed_lookup and (answer.draft is not None or answer.target is not None):
+                    answer = ChatReply(reply="Bạn muốn tra cứu giá, dự báo hay dữ liệu tài khoản cho kỳ nào?", accepted=False)
+                if body.conversation_id is not None:
+                    control.check()
+                    chat_history.save_turn(db, user_id, body.conversation_id, current["turns"], body.messages[-1], answer)
                 emit("reply", answer.model_dump(mode="json"))
             except ReplyCancelled:
                 return
