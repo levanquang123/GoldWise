@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, StringCo
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 
+from backend.app.auth_limits import limit_auth_attempt, password_slot
 from backend.app.config import get_setting
 from backend.app.database import DBSession
 from backend.app.tables import auth_sessions, users
@@ -116,11 +117,14 @@ CurrentUser = Annotated[UUID, Depends(current_user_id)]
 
 
 @router.post("/register", status_code=201)
-def register(body: Register, db: DBSession) -> User:
+def register(body: Register, request: Request, db: DBSession) -> User:
+    limit_auth_attempt(request, registration=True)
+    with password_slot():
+        password_hash = hasher.hash(body.password.get_secret_value())
     command = insert(users).values(
         email=body.email.lower(),
         full_name=body.full_name,
-        password_hash=hasher.hash(body.password.get_secret_value()),
+        password_hash=password_hash,
     ).on_conflict_do_nothing().returning(*public_fields)
     row = db.execute(command).mappings().one_or_none()
     if row is None:
@@ -134,7 +138,8 @@ def authenticate(body: Login, db: DBSession) -> UUID:
         func.lower(func.btrim(users.c.email)) == body.email.lower(),
     )).one_or_none()
     try:
-        hasher.verify(row.password_hash if row else dummy_hash, body.password.get_secret_value())
+        with password_slot():
+            hasher.verify(row.password_hash if row else dummy_hash, body.password.get_secret_value())
     except (VerificationError, InvalidHashError):
         raise unauthorized() from None
     if row is None:
@@ -143,7 +148,8 @@ def authenticate(body: Login, db: DBSession) -> UUID:
 
 
 @router.post("/login")
-def login(body: Login, db: DBSession, response: Response) -> AccessToken:
+def login(body: Login, request: Request, db: DBSession, response: Response) -> AccessToken:
+    limit_auth_attempt(request)
     secret = jwt_secret()
     user_id = authenticate(body, db)
 
@@ -159,6 +165,7 @@ def login(body: Login, db: DBSession, response: Response) -> AccessToken:
 @router.post("/session", status_code=204)
 def start_session(body: Login, request: Request, db: DBSession) -> Response:
     require_frontend_origin(request)
+    limit_auth_attempt(request)
     user_id = authenticate(body, db)
     db.execute(delete(auth_sessions).where(
         auth_sessions.c.user_id == user_id,

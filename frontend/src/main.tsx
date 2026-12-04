@@ -626,9 +626,11 @@ function QuickPortfolio({ overviewRevision, onAccount, onExpired }: {
   </section>
 }
 
-function FloatingAssistant({ signedIn, onChanged, onExpired }: { signedIn: boolean; onChanged: () => void; onExpired: () => void }) {
+function FloatingAssistant({ signedIn, available, onChanged, onExpired }: {
+  signedIn: boolean; available: boolean; onChanged: () => void; onExpired: () => void
+}) {
   const [visibility, setVisibility] = useState<'closed' | 'open' | 'minimized'>('closed')
-  const open = visibility === 'open'
+  const open = available && visibility === 'open'
   const [expanded, setExpanded] = useState(false)
   const [data, setData] = useState<{ user: User; products: Product[] }>()
   const [error, setError] = useState('')
@@ -660,7 +662,6 @@ function FloatingAssistant({ signedIn, onChanged, onExpired }: { signedIn: boole
 
   function close() {
     setVisibility('closed')
-    setData(undefined)
     setError('')
     launcher.current?.focus()
   }
@@ -681,8 +682,8 @@ function FloatingAssistant({ signedIn, onChanged, onExpired }: { signedIn: boole
     }
   }
 
-  return <aside className="assistant-widget">
-    {visibility !== 'closed' && <section id="assistant-panel" ref={panel} tabIndex={-1} hidden={!open}
+  return <aside className="assistant-widget" hidden={!available}>
+    <section id="assistant-panel" ref={panel} tabIndex={-1} hidden={!open}
       className={expanded ? 'card assistant-panel assistant-expanded' : 'card assistant-panel'} role="dialog" aria-labelledby="assistant-heading"
       onKeyDown={event => { if (event.key === 'Escape') { setVisibility('minimized'); launcher.current?.focus() } }}>
       {signedIn && !data && <h2 id="assistant-heading">Trợ lý GoldWise</h2>}
@@ -693,7 +694,7 @@ function FloatingAssistant({ signedIn, onChanged, onExpired }: { signedIn: boole
         onMinimize={() => { setVisibility('minimized'); launcher.current?.focus() }}
         onChanged={onChanged} onExpired={onExpired} onCancel={close} />
         : !error && <p className="loading-state" role="status">Đang mở trợ lý…</p>}
-    </section>}
+    </section>
     <button ref={launcher} type="button" className="assistant-launcher" title={open ? 'Thu gọn trợ lý' : 'Trợ lý GoldWise'}
       aria-label={open ? 'Thu gọn trợ lý' : 'Mở Trợ lý GoldWise AI'} aria-expanded={open} aria-controls={open ? 'assistant-panel' : undefined}
       onClick={() => setVisibility(open ? 'minimized' : 'open')}>
@@ -969,8 +970,8 @@ function App() {
         </section>
         : <AccountForm onLogin={() => { setSession('checking'); setSessionCheck(value => value + 1) }} />)}
     </main>
-    {!signingIn && <FloatingAssistant key={signedIn ? 'account' : 'guest'} signedIn={signedIn}
-      onExpired={overviewExpired} onChanged={() => setAssistantRevision(value => value + 1)} />}
+    <FloatingAssistant key={user?.id ?? 'guest'} signedIn={signedIn} available={!signingIn}
+      onExpired={overviewExpired} onChanged={() => setAssistantRevision(value => value + 1)} />
   </>
 }
 

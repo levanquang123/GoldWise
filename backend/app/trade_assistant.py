@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from sqlalchemy import select, text
 
 from backend.app import assistant_dialogue, groq_assistant, ollama_tunnel
+from backend.app.chat_privacy import contains_private_text
 from backend.app.assistant_actions import hosted_portfolio_enabled, ollama_enabled, owned_transaction, router as actions_router
 from backend.app.assistant_queries import DAY, MONTH, explicit_intent, read_request, answer_query
 from backend.app.auth import CurrentUser
@@ -316,8 +317,8 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
     messages = body.messages
     joined = normalized(" ".join(messages))
     cloud = get_setting("GOLDWISE_AI_MODE") == "groq"
-    if IDENTIFIERS.search(joined) or (cloud and groq_assistant.PRIVATE_TEXT.search(joined)):
-        return ChatReply(reply="Vui lòng bỏ email, liên kết hoặc số nhận dạng khỏi tin nhắn.", accepted=False)
+    if IDENTIFIERS.search(joined) or any(contains_private_text(message) for message in messages):
+        return ChatReply(reply="Vui lòng bỏ thông tin cá nhân hoặc thông tin xác thực khỏi tin nhắn.", accepted=False)
     if cloud and CLOUD_RESTRICTED.search(normalized(messages[-1])):
         return ChatReply(reply="Mình có thể tra giá SJC và dữ liệu trong tài khoản của bạn.", accepted=False)
     now = datetime.now(VIETNAM)

@@ -10,14 +10,13 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from pydantic import BaseModel, ConfigDict
 
+from backend.app.chat_privacy import REMOVED, contains_private_text
 from backend.app.config import get_setting
 from backend.app.trade_chat_amounts import NUMBER, canonical_unit, normalized
 
 MODEL = "openai/gpt-oss-20b"
 URL = "https://api.groq.com/openai/v1/chat/completions"
 TIMEOUT = 5
-PRIVATE_TEXT = re.compile(r"\b(?:0\d{8,10}|gsk_[\w-]+|\d{12}|ten (?:toi|minh) la|dia chi (?:toi|minh))\b"
-                          r"|(?:\+84|\b0)\d{1,3}(?:[ .-]\d{2,4}){2,3}\b")
 WORDS = {"mot": "1", "hai": "2", "ba": "3", "bon": "4", "tu": "4", "nam": "5",
          "sau": "6", "bay": "7", "tam": "8", "chin": "9", "muoi": "10"}
 UNITS = r"(?:chi|luong|gram|g)\b"
@@ -85,6 +84,9 @@ def protect_messages(messages: list[str], today: date) -> tuple[list[str], dict[
     dates: dict[str, date] = {}
     safe_messages = []
     for message in messages:
+        if contains_private_text(message):
+            safe_messages.append(REMOVED)
+            continue
         original = unicodedata.normalize("NFC", message)
         content = normalized(original)
         if len(original) != len(content):
