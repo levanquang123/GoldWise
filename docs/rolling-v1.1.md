@@ -10,4 +10,6 @@ Màn Đánh giá trình bày 18 nhóm với số mẫu và MAE cho hai tập, r�
 
 `python -m ml.src.rolling` tạo bundle bất biến ngoài Git. Migration `0010_rolling_model_bundles` thêm bảng riêng có RLS và thu hồi quyền Data API. Dùng `python -m backend.jobs.rolling_models <bundle>` để đăng ký gói và SHA-256. FastAPI chỉ trả số liệu đánh giá. Job 09:30 đọc gói khi `FORECAST_ROLLING_MODELS=1`, kiểm hash rồi dùng một lần tính để lưu chín cặp mô hình–ngày. Tính năng đặt trước lượt gọi iGold và đối chiếu vẫn dùng cơ chế hiện có.
 
-Khi quay lui ứng dụng, giữ bảng và lịch sử đã phát hành. Tắt `FORECAST_ROLLING_MODELS` để trở về tác vụ v1.0, và dùng `GOLDWISE_AI_MODE=portfolio` để quay về chatbot tra cứu cơ bản. Giữ lịch 20:00 cho tới khi nghiệm thu lượt 09:30 thật với phiên bản mới. Dữ liệu thử nghiệm kín tiếp tục lưu riêng.
+Lượt 09:30 ngày 04/12/2026 đọc giá chốt 03/12 và phát hành đủ chín dự báo cho 04–06/12. Đối chiếu live kỳ đầu có một mẫu mua và một mẫu bán cho mỗi mô hình v1.1. Cần thêm kỳ đã đối chiếu để so sánh chất lượng live. Đã tắt lịch thử nghiệm 20:00 ở Worker và giữ dữ liệu thử nghiệm kín. [Nhật ký và cấu hình vận hành](deployment.md)
+
+Khi quay lui ứng dụng, giữ bảng và lịch sử đã phát hành. Tắt `FORECAST_ROLLING_MODELS` để trở về tác vụ v1.0. Nếu chuyển lại `GOLDWISE_AI_MODE=portfolio`, kiểm tra cấu hình tunnel cũ vì chế độ này có thể dùng Ollama khi còn thông tin truy cập.

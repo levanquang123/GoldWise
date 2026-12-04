@@ -2,6 +2,12 @@
 
 Frontend chạy trên Cloudflare Pages, dự án `goldwise-preview`, qua [goldwise.levanquang.com](https://goldwise.levanquang.com/). Backend `goldwise-api` chạy trên Render qua [api.goldwise.levanquang.com](https://api.goldwise.levanquang.com/health) và kết nối Supabase PostgreSQL.
 
+## Production sau nghiệm thu 04/12/2026
+
+- Cloudflare Pages chạy v1.2 từ `32001a5`. Render Live chạy `bb8d98a` với `deploy.render.forecast_app:app`, chế độ Groq và job dự báo `sjc-rolling-v1.1`. Supabase ở `0010_rolling_model_bundles`. [GitHub Actions v1.2](https://github.com/levanquang123/GoldWise/actions/runs/47130200633)
+- Worker `goldwise-market-cron` ở phiên bản `7a7d29d6` từ 19:37:19 giờ Việt Nam. Trigger chung `*/30 * * * *` chạy collector thị trường. Chỉ mốc 02:30 UTC (09:30 Việt Nam) gọi thêm job dự báo. Nhánh 20:00 đã được gỡ khỏi Worker. Bảng lịch sử thử nghiệm và cấu hình backend của chức năng xem lịch sử vẫn có sẵn. Khi triển khai lại Worker, dùng mã hiện hành. Quay về Worker `fc35d6f6` có thể kích hoạt lại lịch thử nghiệm nếu cờ Render còn bật.
+- Đối chiếu log Worker và Render theo `scheduled_at_ms`. Lượt `1796351431000` ngày 04/12 có `stage=updated status=ok` và `exit_code=0`. Dùng `/api/v1/forecasts/upcoming`, `/api/v1/forecasts/history` và `/api/v1/evaluation/live?version=sjc-rolling-v1.1` để kiểm tra dữ liệu đã phát hành. Chỉ đọc Supabase nếu cần xác nhận ngày dự phòng, mã lượt đặt trước hoặc giá chốt. Lượt nghiệm thu không gọi thêm iGold.
+
 ## Phát hành frontend qua GitHub Actions
 
 Quy trình thường dùng là commit các thay đổi frontend đã kiểm tra rồi push lên `main` sau khi được duyệt. Workflow `Deploy frontend to Cloudflare Pages` tự chạy khi `main` thay đổi `frontend/` hoặc `.github/workflows/cloudflare-pages.yml`. Workflow cài gói từ lockfile, chạy test, build với URL API production và phát hành `frontend/dist` lên Cloudflare Pages. Xác nhận lượt chạy trong GitHub Actions rồi kiểm tra giao diện mới tại [GoldWise](https://goldwise.levanquang.com/).
@@ -22,7 +28,7 @@ Nếu máy chưa có dependency, chạy `npm --prefix frontend ci` từ thư m�
 
 ## Cấu hình và kiểm tra backend
 
-Render dùng `pip install -r backend/requirements.txt` để cài dependency và lệnh khởi động `uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT`. Health Check Path là `/health`. Đặt `FRONTEND_ORIGIN=https://goldwise.levanquang.com`. Cloudflare DNS có bản ghi CNAME `api.goldwise` trỏ đến `goldwise-api.onrender.com` ở chế độ DNS only. Render quản lý chứng chỉ HTTPS cho tên API.
+Render cài `backend/requirements.txt`, các phụ thuộc ML theo build command production và nạp gói model bằng `python -m deploy.render.install_forecast_job`. Lệnh khởi động hiện hành là `python -u -m uvicorn deploy.render.forecast_app:app --host 0.0.0.0 --port $PORT`. Health Check Path là `/health`. Đặt `FRONTEND_ORIGIN=https://goldwise.levanquang.com`. Cloudflare DNS có bản ghi CNAME `api.goldwise` trỏ đến `goldwise-api.onrender.com` ở chế độ DNS only. Render quản lý chứng chỉ HTTPS cho tên API.
 
 ```cmd
 curl.exe -fSs https://api.goldwise.levanquang.com/health
@@ -34,15 +40,15 @@ Preflight phải trả `200` và `Access-Control-Allow-Origin: https://goldwise.
 
 ## Lịch dự báo ngày
 
-### Phát hành phương án ba ngày
+### Lịch sử phát hành phương án ba ngày
 
-Mã nguồn đã chuẩn bị ngày 03/12/2026. Production vẫn ở `0008_shadow_forecasts` tại checkpoint. Hiện giữ lịch 09:30 và 20:00.
+Các bước dưới đây ghi lại trình tự nâng cấp từ `0008_shadow_forecasts` ngày 03/12/2026. Xem mục Production ở đầu tài liệu để lấy phiên bản và lịch hiện hành.
 
 1. Duyệt SQL bằng `.venv\Scripts\python.exe -B -X utf8 -m alembic -c backend\alembic.ini upgrade 0008_shadow_forecasts:0009_rolling_forecasts --sql`. Sau khi duyệt, áp dụng `0009_rolling_forecasts` lên Supabase trước khi triển khai backend. Migration thêm phiên bản và giá bán ra vào `goldwise.predictions`. Các dòng cũ giữ `publication_date` và giá bán ra dự báo là `NULL`. Kiểm tra bảng `goldwise.forecast_daily_fetches` bật RLS và các vai trò Data API thiếu quyền. SQL dùng PostgreSQL 15 trở lên cho khóa duy nhất có `NULLS NOT DISTINCT`.
 2. Giữ các phụ thuộc ML trong build command Render. Đổi đoạn gọi `/etc/secrets/install_forecast_job.py` thành `python -m deploy.render.install_forecast_job` để nạp artifact từ `render-model-bundle.json`, dùng mã job từ Git. Giữ start command `python -u -m uvicorn deploy.render.forecast_app:app --host 0.0.0.0 --port $PORT`. Phát hành backend trước. Chỉ đưa thay đổi `frontend/` lên `main` sau khi public API mới chạy với revision `0009_rolling_forecasts` và đã xác nhận cấu hình tác vụ nội bộ.
 3. Cập nhật Worker bằng `deploy/cloudflare/market-cron.mjs`, giữ trigger hiện có. Render chỉ nhận lượt ghi có timestamp được lập lịch 09:30 và chạy trong khoảng 09:30 đến trước 10:00 cùng ngày Việt Nam. Job đặt trước lượt lấy nguồn trên Supabase để mỗi ngày chỉ có tối đa một lần thử, kể cả khi thiếu dữ liệu hoặc nguồn lỗi. Lượt lặp báo `already_requested` nếu đã đặt trước nhưng chưa có giá chốt. Nếu giá chốt hợp lệ đã lưu thì dùng lại. Kiểm tra JSON đã lưu bằng `run_daily_forecast --input` hoặc phát lại phép tính từ Supabase với `replay_forecast`. Không kích hoạt bổ sung lượt iGold để nghiệm thu.
 4. Đối chiếu `/forecasts/upcoming`, `/forecasts/history`, `/evaluation/live` và hỏi trợ lý về giá mua/bán hôm nay, ngày mai. Kiểm tra khi đã có đủ các phiên phát hành liên tiếp để trang và chat dùng bản dự phòng trước 09:30, rồi chuyển sang bản mới sau 09:30. Xác nhận mỗi lần chạy lưu đủ D, D+1, D+2 nếu có giá chốt D−1. Trang và chat chỉ tra D và D+1 theo ngày hiện tại. So log Worker/Render với thời điểm phát hành, số dự báo đã đối chiếu và sai số cho từng phía giá.
-5. Khi đã nghiệm thu ổn định trên production, tắt `FORECAST_SHADOW_ENABLED`, rồi bỏ nhánh lịch 20:00 trong Worker và Render. Giữ lịch sử riêng tư đã ghi. Nếu cần quay về job cũ sau khi đã có phiên bản ba ngày, dùng mã tương thích chọn bản theo ngày phát hành. Bản trước `0009` giả định mỗi ngày mục tiêu chỉ có một bản cho một mô hình.
+5. Sau khi nghiệm thu ổn định trên production, dừng nhánh lịch 20:00 ở Worker và giữ lịch sử riêng tư đã ghi. Nếu cần quay về job cũ sau khi đã có phiên bản ba ngày, dùng mã tương thích chọn bản theo ngày phát hành. Bản trước `0009` giả định mỗi ngày mục tiêu chỉ có một bản cho một mô hình.
 
 ### Cấu hình trước revision 0009
 
@@ -52,7 +58,7 @@ Mã nguồn đã chuẩn bị ngày 03/12/2026. Production vẫn ở `0008_shado
 - Kiểm tra lượt lịch đầu tiên qua log Worker và Render. `status=ok` xác nhận job hoàn tất. Đối chiếu `close_date`, `published_at`, giá mua/bán và SHA-256 trong log Render với kỳ mới nhất trên API GoldWise. Nếu iGold thiếu ngày hoặc một trong hai mức giá, job trả `waiting_for_close` và giữ kết quả đã công bố. Lỗi HTTP, lỗi kiểm tra hoặc giá xung đột hiển thị trong log Render. Dùng cùng log để nghiệm thu và tránh gọi nguồn thêm trong ngày.
 - Kiểm thử chỉ đọc bằng POST có xác thực, tham số `verify_date=2026-12-01`. Job đọc 30 giá chốt đã lưu và so kết quả hai model với dự báo đã phát hành. Kiểm tra API trả `verified` và log Render ghi `match=true`. Lượt kiểm tra không gọi nguồn hoặc ghi Supabase.
 
-### Bật thử nghiệm kín lúc 20:00 sau khi duyệt migration
+### Cấu hình lịch sử của thử nghiệm kín 20:00
 
 1. Kiểm tra SQL bằng `alembic -c backend/alembic.ini upgrade 0007_assistant_confirmations:0008_shadow_forecasts --sql`. Sau khi duyệt, áp dụng revision trên Supabase và kiểm tra bảng `goldwise.shadow_forecasts` bật RLS, các vai trò Data API thiếu quyền truy cập. Migration chỉ thêm bảng thử nghiệm, dự báo công khai vẫn đọc bảng hiện có.
 2. Triển khai mã backend và ML đã duyệt để Render có `backend.jobs.run_shadow_forecast` và `ml.src.shadow_model`. Start command dùng `python -u -m uvicorn deploy.render.forecast_app:app --host 0.0.0.0 --port $PORT` để lấy entry point từ bản code đang deploy. Đặt bundle đã khóa tại `/etc/secrets/shadow-model.json`, lấy từ `ml/artifacts/sjc-evening-igold-v1/shadow-model.json`. Bundle lưu ngoài Git. Dùng `python -m ml.src.shadow_model` để dựng trên môi trường ML đã kiểm tra nếu đường dẫn bản khóa chưa tồn tại.

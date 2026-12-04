@@ -10,6 +10,8 @@
 
 Ma trận Chrome ở 1440, 1280, 768, 390 và 360 px bao gồm hai chế độ màu, tám màn hình và chatbot khách/tài khoản. Kiểm tra hồi quy qua bản frontend chạy với FastAPI và dữ liệu cô lập có hoàn tác, gồm đăng ký, đăng nhập, mua, bán một phần, danh mục, tác động dự báo, bản nháp Groq và đăng xuất. Workflow frontend chạy 7 bài kiểm thử và build Vite trước khi phát hành.
 
+Ngày 04/12/2026, build từ `32001a5` khớp SHA-256 với cả bốn asset JS/CSS trên production. Đã kiểm tra lại tám màn ở 1440 và 390 px trong hai chế độ màu, lưu cả ba lựa chọn giao diện qua tải lại, biểu đồ đối chiếu, phiên đăng nhập và GoldWise AI. Website và chatbot khách cùng đọc bản dự báo Naive phát hành lúc 09:30. Groq trả bản nháp giao dịch đúng dữ liệu thử trên production. [Lượt triển khai v1.2](https://github.com/levanquang123/GoldWise/actions/runs/47130200633)
+
 ## Triển khai và quay lui
 
-Thay đổi ứng dụng thuộc frontend. Backend, Supabase, lịch thu thập, ML và Groq tiếp tục dùng cấu hình v1.1. Nếu cần quay lui nhanh, chọn bản production Pages của v1.1 trong lịch sử deployment của `goldwise-preview`. Bản v1.1 đã phát hành qua [GitHub Actions](https://github.com/levanquang123/GoldWise/actions/runs/47110764472). Tag `v1.1` giữ mốc mã nguồn ổn định. [Hướng dẫn quay lui của Cloudflare](https://developers.cloudflare.com/pages/configuration/rollbacks/)
+Thay đổi của bản phát hành v1.2 thuộc frontend. Backend, Supabase, ML và Groq dùng cấu hình v1.1. Sau khi xác minh lượt 09:30, bảo trì ngày 04/12 đã dừng lịch thử nghiệm 20:00 ở Worker. Nếu cần quay lui frontend, chọn bản production Pages của v1.1 trong lịch sử deployment của `goldwise-preview`. Tag `v1.1` giữ mốc mã nguồn ổn định. [Vận hành hiện hành](deployment.md) · [Bản Pages v1.1](https://github.com/levanquang123/GoldWise/actions/runs/47110764472) · [Hướng dẫn quay lui của Cloudflare](https://developers.cloudflare.com/pages/configuration/rollbacks/)

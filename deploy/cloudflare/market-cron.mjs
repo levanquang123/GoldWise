@@ -1,21 +1,17 @@
 const collectorUrl = "https://api.goldwise.levanquang.com/internal/jobs/collect-market";
 const forecastUrl = "https://api.goldwise.levanquang.com/internal/jobs/publish-forecast";
-const shadowUrl = "https://api.goldwise.levanquang.com/internal/jobs/shadow-forecast";
 
 async function runForecast(scheduledAt, env) {
   const utc = new Date(scheduledAt);
   const morning = utc.getUTCHours() === 2 && utc.getUTCMinutes() === 30;
-  const shadow = utc.getUTCHours() === 13 && utc.getUTCMinutes() === 0;
-  if ((!morning && !shadow) || !env.FORECAST_JOB_TOKEN) {
+  if (!morning || !env.FORECAST_JOB_TOKEN) {
     return;
   }
-  // The Cron timestamp can include seconds. The evening data cutoff is 20:00:00 Vietnam time.
-  const forecastSlot = shadow ? utc.setUTCSeconds(0, 0) : scheduledAt;
-  const response = await fetch(shadow ? shadowUrl : forecastUrl, {
+  const response = await fetch(forecastUrl, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${env.FORECAST_JOB_TOKEN}`,
-      "X-Forecast-Scheduled-At": String(forecastSlot),
+      "X-Forecast-Scheduled-At": String(scheduledAt),
     },
     redirect: "manual",
     signal: AbortSignal.timeout(180_000),
@@ -25,10 +21,10 @@ async function runForecast(scheduledAt, env) {
     throw new Error(`Forecast job returned HTTP ${response.status}`);
   }
   const { status } = await response.json();
-  if (!["ok", "paused", "waiting_for_close", "skipped"].includes(status) && !(morning && status === "already_requested")) {
+  if (!["ok", "paused", "waiting_for_close", "skipped", "already_requested"].includes(status)) {
     throw new Error("Forecast job did not return a recognized outcome");
   }
-  console.log(`forecast-cron scheduled_at_ms=${scheduledAt} stage=${shadow ? "shadow" : "updated"} status=${status}`);
+  console.log(`forecast-cron scheduled_at_ms=${scheduledAt} stage=updated status=${status}`);
 }
 
 export default {
