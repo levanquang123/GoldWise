@@ -349,6 +349,7 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
   async function ask(message: string, retrying = false) {
     if (!message || replyAbort.current || pending || busy || historyBusy || !provider ||
         (provider === 'gemini' && messages.length >= 8)) return
+    composer.current?.focus({ preventScroll: true })
     if (!retrying) setTurns(previous => [...previous, { role: 'user', text: message }])
     setInput('')
     setError('')
@@ -418,7 +419,6 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
       if (replyAbort.current === controller) replyAbort.current = undefined
       setPhase(undefined)
       setPending(false)
-      composer.current?.focus()
     }
   }
 
@@ -619,10 +619,10 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
           <label aria-label="Tin nhắn"><textarea ref={composer} aria-label="Tin nhắn" onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault()
-              event.currentTarget.form?.requestSubmit()
+              if (!pending) event.currentTarget.form?.requestSubmit()
             }
           }} placeholder="Nhập câu hỏi…" value={input} onChange={event => setInput(event.target.value)}
-            rows={1} maxLength={300} required disabled={pending || busy || limitReached} /></label>
+            rows={1} maxLength={300} required readOnly={pending} disabled={busy || limitReached} /></label>
           {phase ? <button type="button" className="assistant-send" aria-label="Dừng phản hồi" title="Dừng phản hồi"
             onClick={() => replyAbort.current?.abort()}>■</button>
             : <button type="submit" className="assistant-send" aria-label="Gửi tin nhắn" title="Gửi tin nhắn"
