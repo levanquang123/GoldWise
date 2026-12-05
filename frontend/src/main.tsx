@@ -787,9 +787,22 @@ function FloatingAssistant({ user, available, onChanged, onExpired }: {
   const [saving, setSaving] = useState(false)
   const launcher = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLElement>(null)
+  const widget = useRef<HTMLElement>(null)
 
   useEffect(() => {
-    if (open) panel.current?.focus()
+    if (!open) return
+    panel.current?.focus({ preventScroll: true })
+    function minimizeOutside(event: Event) {
+      if (event.target instanceof Node && !widget.current?.contains(event.target)) {
+        setVisibility('minimized')
+      }
+    }
+    document.addEventListener('pointerdown', minimizeOutside)
+    document.addEventListener('focusin', minimizeOutside)
+    return () => {
+      document.removeEventListener('pointerdown', minimizeOutside)
+      document.removeEventListener('focusin', minimizeOutside)
+    }
   }, [open])
 
   useEffect(() => {
@@ -828,7 +841,7 @@ function FloatingAssistant({ user, available, onChanged, onExpired }: {
     }
   }
 
-  return <aside className="assistant-widget" hidden={!available}>
+  return <aside ref={widget} className="assistant-widget" hidden={!available}>
     <section id="assistant-panel" ref={panel} tabIndex={-1} hidden={!open}
       className={expanded ? 'card assistant-panel assistant-expanded' : 'card assistant-panel'} role="dialog" aria-labelledby="assistant-heading"
       onKeyDown={event => { if (event.key === 'Escape') { setVisibility('minimized'); launcher.current?.focus() } }}>

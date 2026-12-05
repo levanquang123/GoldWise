@@ -61,12 +61,14 @@ function ForecastChange({ label, today, tomorrow }: { label: string; today: Deci
 export function ForecastDays({ days, compact = false }: { days: ForecastDay[]; compact?: boolean }) {
   const today = days[0]?.forecast
   const tomorrow = days[1]?.forecast
+  const unchanged = today && tomorrow && today.predicted_sell_price !== null && tomorrow.predicted_sell_price !== null
+    && Number(today.predicted_price) === Number(tomorrow.predicted_price)
+    && Number(today.predicted_sell_price) === Number(tomorrow.predicted_sell_price)
   const sharedIssue = today && tomorrow && today.model_name === tomorrow.model_name && today.version === tomorrow.version
     && today.base_date === tomorrow.base_date && today.issued_at === tomorrow.issued_at
   return <>
-    {sharedIssue && <ForecastIssue forecast={today} />}
     <div className="forecast-days">{days.map(({ target_date, forecast }, index) => <article className="forecast-day" key={target_date}>
-      <h3>{index === 0 ? 'Hôm nay' : 'Ngày mai'} · {day(target_date)}</h3>
+      <h3>{index === 0 ? 'Hôm nay' : 'Ngày mai'} <time dateTime={target_date}>{day(target_date)}</time></h3>
       {forecast ? <>
         <div className="metrics forecast-metrics">
           <div><span>Cửa hàng mua vào</span><strong>{price(forecast.predicted_price)} ₫/lượng</strong></div>
@@ -81,11 +83,12 @@ export function ForecastDays({ days, compact = false }: { days: ForecastDay[]; c
     </article>)}</div>
     {today && tomorrow && <div className="forecast-change">
       <h3>Ngày mai so với hôm nay</h3>
-      <dl>
+      {unchanged ? <p>Không thay đổi so với hôm nay ở cả giá mua vào và bán ra.</p> : <dl>
         <ForecastChange label="Cửa hàng mua vào" today={today.predicted_price} tomorrow={tomorrow.predicted_price} />
         <ForecastChange label="Cửa hàng bán ra" today={today.predicted_sell_price} tomorrow={tomorrow.predicted_sell_price} />
-      </dl>
+      </dl>}
     </div>}
+    {sharedIssue && <ForecastIssue forecast={today} />}
     {days.some(day => day.forecast) && <IGoldAttribution forecast />}
   </>
 }

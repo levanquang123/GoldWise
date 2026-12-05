@@ -58,7 +58,7 @@ export function Overview({ accountPanel, onMarket, onForecast, onAccount }: {
       {market?.status === 'rejected' && <p className="notice" role="alert">{errorMessage(market.reason)}</p>}
       {market?.status === 'fulfilled' && !quote && <p>Chưa có sản phẩm trong danh mục.</p>}
       {quote?.snapshot.status === 'rejected' && <p className="notice" role="alert">{errorMessage(quote.snapshot.reason)}</p>}
-      {quote?.snapshot.status === 'fulfilled' && <MarketQuotes snapshot={quote.snapshot.value} />}
+      {quote?.snapshot.status === 'fulfilled' && <MarketQuotes snapshot={quote.snapshot.value} compact />}
     </section>
     <div className="overview-panels">
       {quote && <section className="card overview-trend" aria-labelledby="overview-trend">

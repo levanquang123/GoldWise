@@ -41,7 +41,7 @@ function QuoteValue({ value, unit, format = number }: { value: DecimalValue; uni
   return <div className="quote-value"><strong>{format.format(value)}</strong><span>{unit}</span></div>
 }
 
-export function MarketQuotes({ snapshot }: { snapshot: MarketSnapshot }) {
+export function MarketQuotes({ snapshot, compact = false }: { snapshot: MarketSnapshot; compact?: boolean }) {
   return <section className="market" aria-label="Báo giá mới nhất">
     <QuoteCard title="Vàng miếng SJC" icon="gold" {...snapshot.domestic}>
       {snapshot.domestic.quote && <>
@@ -49,21 +49,21 @@ export function MarketQuotes({ snapshot }: { snapshot: MarketSnapshot }) {
           <div><p>Cửa hàng mua vào</p><QuoteValue value={snapshot.domestic.quote.buy_price} unit="₫/lượng" /></div>
           <div><p>Cửa hàng bán ra</p><QuoteValue value={snapshot.domestic.quote.sell_price} unit="₫/lượng" /></div>
         </div>
-        <p className="quote-guidance">Bạn bán vàng → xem giá mua vào. Bạn mua vàng → xem giá bán ra.</p>
+        {!compact && <p className="quote-guidance">Bạn bán vàng → xem giá mua vào. Bạn mua vàng → xem giá bán ra.</p>}
       </>}
     </QuoteCard>
-    <QuoteCard title="Vàng thế giới" icon="globe" {...snapshot.spot}>
+    {!compact && <><QuoteCard title="Vàng thế giới" icon="globe" {...snapshot.spot}>
       {snapshot.spot.quote && <QuoteValue value={snapshot.spot.quote.value} unit="USD/oz troy" />}
     </QuoteCard>
-    <QuoteCard title="Tỷ giá USD/VND" icon="exchange" {...snapshot.fx}>
+    <QuoteCard title="Tỷ giá USD/VND tham khảo" icon="exchange" {...snapshot.fx}>
       {snapshot.fx.quote && <QuoteValue value={snapshot.fx.quote.value} unit="VND/USD" />}
     </QuoteCard>
     <aside className="quote-card quote-equivalent">
       <h3 className="section-with-icon"><span className="icon-tile"><Icon name="chart" /></span>Vàng thế giới quy đổi</h3>
       {snapshot.world_vnd_per_luong === null ? <p>Chưa đủ dữ liệu mới để quy đổi.</p>
         : <QuoteValue value={snapshot.world_vnd_per_luong} unit="₫/lượng" format={wholeDong} />}
-      <p>Theo giá vàng thế giới và tỷ giá trên.</p>
     </aside>
+    </>}
   </section>
 }
 
