@@ -2,14 +2,17 @@ import { api, ApiError, apiUrl } from './api'
 
 export async function streamAssistant<T>(
   accountId: string, messages: string[], signal: AbortSignal, progress: (phase: string) => void,
+  conversation?: { id: string; turns: number },
 ): Promise<T> {
-  const options = { session: true, accountId, method: 'POST', body: { messages }, signal }
+  const options = { session: true, accountId, method: 'POST', body: {
+    messages, ...(conversation && { conversation_id: conversation.id, expected_turns: conversation.turns }),
+  }, signal }
   const response = await fetch(apiUrl('/trade-assistant/stream'), {
     method: 'POST', credentials: 'include', signal, cache: 'no-store',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', 'X-GoldWise-Account': accountId },
     body: JSON.stringify(options.body),
   })
-  if (response.status === 404) return api<T>('/trade-assistant', options)
+  if (response.status === 404 && !conversation) return api<T>('/trade-assistant', options)
   if (!response.ok) {
     const detail = await response.json().catch(() => null)
     throw new ApiError(response.status, typeof detail?.detail === 'string' ? detail.detail : 'Trợ lý chưa phản hồi được.')

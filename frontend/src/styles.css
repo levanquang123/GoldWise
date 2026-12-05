@@ -81,6 +81,17 @@ button.account-link { background: transparent; color: var(--text); padding: .4re
 .assistant-trade-actions p { margin: .7rem 0; font-size: .875rem; }
 .assistant-panel .chat-turns { max-height: min(20rem, 43dvh); scrollbar-width: thin; scrollbar-color: var(--control-border) transparent; padding-right: .25rem; }
 .assistant-expanded .chat-turns { max-height: min(32rem, 54dvh); }
+.assistant-history { max-height: min(35rem, 62dvh); overflow: auto; padding: .75rem; }
+.assistant-history-heading, .assistant-history-actions { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+.assistant-history-heading { justify-content: space-between; }
+.assistant-history-heading h3 { margin: 0; }
+.assistant-history ul { display: grid; gap: .5rem; padding: 0; list-style: none; }
+.assistant-history li { display: grid; gap: .4rem; border: 1px solid var(--border); border-radius: .65rem; padding: .55rem; }
+.assistant-history-open { text-align: left; overflow-wrap: anywhere; }
+.assistant-history-open[aria-current="true"] { background: var(--gold-soft); }
+.assistant-history form { display: grid; gap: .5rem; }
+.assistant-history form div { display: flex; gap: .5rem; }
+.assistant-history-notice { margin: .35rem .75rem; font-size: .82rem; }
 .chat-turns li, .chat-review { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-turns { position: relative; display: grid; gap: .6rem; list-style: none; padding: 0; max-height: 20rem; overflow-y: auto; }
 .chat-turns li { width: fit-content; max-width: min(90%, 38rem); padding: .6rem .8rem; border-radius: .6rem; background: var(--surface); }
@@ -362,8 +373,8 @@ summary { padding-block: .55rem; }
 .chart-sample.point.forecast { background: transparent; border: 2px dashed var(--forecast); }
 .recharts-tooltip-wrapper { max-width: 100%; }
 
-:root:has(.assistant-widget) { scroll-padding-bottom: calc(5.75rem + env(safe-area-inset-bottom)); }
-#root:has(.assistant-widget) main { margin-bottom: calc(6.25rem + env(safe-area-inset-bottom)); }
+:root:has(.assistant-widget:not([hidden])) { scroll-padding-bottom: calc(5.75rem + env(safe-area-inset-bottom)); }
+#root:has(.assistant-widget:not([hidden])) main { margin-bottom: calc(6.25rem + env(safe-area-inset-bottom)); }
 .overview-forecast .igold-attribution { max-width: calc(100% - 6rem); }
 .assistant-widget {
   --assistant-right: calc(28px + env(safe-area-inset-right));

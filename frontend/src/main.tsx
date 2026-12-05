@@ -236,6 +236,16 @@ function AssistantMessage({ text }: { text: string }) {
   return <div className="assistant-message">{blocks}</div>
 }
 
+type ChatTurn = { role: 'user' | 'assistant'; text: string }
+type SavedChat = { id: string; title: string; updated_at: string; turns: number }
+type SavedChatDetail = SavedChat & { messages: ChatTurn[] }
+const chatHistoryPath = '/trade-assistant/history'
+const sessionChangeKey = 'goldwise.session-changed'
+
+function signalSessionChange() {
+  try { localStorage.setItem(sessionChangeKey, crypto.randomUUID()) } catch { /* Browser storage may be unavailable. */ }
+}
+
 function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, onSave, onChanged, onCancel, onExpired }: {
   accountId?: string; products: Product[]; busy: boolean; expanded: boolean
   onExpand: () => void; onMinimize: () => void
@@ -247,7 +257,14 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
   const [inferenceVerified, setInferenceVerified] = useState(false)
   const [newTrade, setNewTrade] = useState<TradeType>()
   const [messages, setMessages] = useState<string[]>([])
-  const [turns, setTurns] = useState<{ role: 'user' | 'assistant'; text: string }[]>([])
+  const [turns, setTurns] = useState<ChatTurn[]>([])
+  const [saved, setSaved] = useState<SavedChat>()
+  const [savedChats, setSavedChats] = useState<SavedChat[]>([])
+  const [showHistory, setShowHistory] = useState(false)
+  const [historyBusy, setHistoryBusy] = useState(Boolean(accountId))
+  const [historyError, setHistoryError] = useState('')
+  const [renameChat, setRenameChat] = useState<{ id: string; title: string }>()
+  const [historyReload, setHistoryReload] = useState(0)
   const conversation = useRef<HTMLOListElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   const [target, setTarget] = useState<{ value: Trade; operation: 'update' | 'delete' }>()
@@ -257,8 +274,29 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
   const [phase, setPhase] = useState<string>()
   const [retry, setRetry] = useState<string>()
   const replyAbort = useRef<AbortController | undefined>(undefined)
+  const mounted = useRef(false)
   const [error, setError] = useState('')
   const [draft, setDraft] = useState<{ value: SentenceDraft; revision: number }>()
+
+  useEffect(() => {
+    if (!accountId) return
+    const controller = new AbortController()
+    const options = { session: true, accountId, signal: controller.signal }
+    setHistoryBusy(true)
+    setHistoryError('')
+    void api<SavedChat[]>(chatHistoryPath, options).then(async rows => {
+      const latest = rows[0] ? await api<SavedChatDetail>(chatHistoryPath + '/' + rows[0].id, options) : undefined
+      if (controller.signal.aborted) return
+      setSavedChats(rows)
+      setSaved(latest)
+      setTurns(latest?.messages ?? [])
+    }).catch(failure => {
+      if (controller.signal.aborted) return
+      if (failure instanceof ApiError && failure.status === 401) onExpired()
+      else setHistoryError(errorMessage(failure))
+    }).finally(() => { if (!controller.signal.aborted) setHistoryBusy(false) })
+    return () => controller.abort()
+  }, [accountId, onExpired, historyReload])
 
   useEffect(() => {
     if (!accountId) return
@@ -284,7 +322,13 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
     return () => { window.clearInterval(timer); controller.abort() }
   }, [accountId])
 
-  useEffect(() => () => replyAbort.current?.abort(), [])
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      replyAbort.current?.abort()
+    }
+  }, [])
 
   useEffect(() => {
     const list = conversation.current
@@ -303,13 +347,14 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
   }
 
   async function ask(message: string, retrying = false) {
-    if (!message || replyAbort.current || pending || busy || !provider || (provider === 'gemini' && messages.length >= 8)) return
+    if (!message || replyAbort.current || pending || busy || historyBusy || !provider ||
+        (provider === 'gemini' && messages.length >= 8)) return
     if (!retrying) setTurns(previous => [...previous, { role: 'user', text: message }])
     setInput('')
     setError('')
     setRetry(undefined)
     const greeting = message.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[!.?]+$/, '').trim()
-    if (!aiOnline && /^(?:(?:xin )?chao(?: ban| tro ly| goldwise)?|hello|hi)$/.test(greeting)) {
+    if (!accountId && !aiOnline && /^(?:(?:xin )?chao(?: ban| tro ly| goldwise)?|hello|hi)$/.test(greeting)) {
       const text = provider === 'prices' ? 'Chào bạn! Bạn muốn xem giá vàng SJC hiện tại hay dự báo ngày mai?'
         : 'Chào bạn! Bạn muốn xem giá vàng, tài sản hay ghi một giao dịch?'
       setTurns(previous => [...previous, { role: 'assistant', text }])
@@ -324,18 +369,25 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
     setTarget(undefined)
     setNewTrade(undefined)
     try {
+      let activeChat = saved
+      if (accountId && !activeChat) {
+        activeChat = await api<SavedChat>(chatHistoryPath, { session: true, accountId, method: 'POST', signal: controller.signal })
+        if (controller.signal.aborted) return
+        setSaved(activeChat)
+      }
       const nextMessages = [...messages.slice(-7), message]
       type ChatReply = {
         reply: string; draft: AssistantDraft | null; accepted: boolean; reset_context: boolean
         target: Trade | null; operation: 'update' | 'delete' | null; ai_online?: boolean | null
       }
-      const result = accountId && provider !== 'prices'
+      const result = accountId
         ? await streamAssistant<ChatReply>(accountId, nextMessages, controller.signal, next => {
           if (!controller.signal.aborted) setPhase(next)
-        }) : await api<ChatReply>('/trade-assistant/prices', {
+        }, activeChat) : await api<ChatReply>('/trade-assistant/prices', {
           method: 'POST', body: { messages: nextMessages }, signal: controller.signal,
         })
       if (controller.signal.aborted) return
+      if (activeChat) setSaved({ ...activeChat, turns: activeChat.turns + 1 })
       if (typeof result.ai_online === 'boolean') {
         setAiOnline(result.ai_online)
         setInferenceVerified(result.ai_online)
@@ -372,6 +424,7 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
   }
 
   function reportError(failure: unknown) {
+    if (!mounted.current) return
     if (failure instanceof ApiError && failure.status === 401) onExpired()
     else setError(errorMessage(failure))
   }
@@ -423,6 +476,75 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
     setError('')
   }
 
+  function newConversation() {
+    startOver()
+    setSaved(undefined)
+    setTurns([])
+    setShowHistory(false)
+    setRenameChat(undefined)
+    setHistoryError('')
+  }
+
+  async function withHistory(action: () => Promise<void>) {
+    if (!accountId || pending || busy || historyBusy) return
+    setHistoryBusy(true)
+    setHistoryError('')
+    try {
+      await action()
+    } catch (failure) {
+      if (mounted.current) {
+        if (failure instanceof ApiError && failure.status === 401) onExpired()
+        else setHistoryError(errorMessage(failure))
+      }
+    } finally {
+      setHistoryBusy(false)
+    }
+  }
+
+  const historyOptions = { session: true, accountId }
+  async function openHistory() {
+    setShowHistory(true)
+    await withHistory(async () => setSavedChats(await api<SavedChat[]>(chatHistoryPath, historyOptions)))
+  }
+
+  async function openSaved(id: string) {
+    await withHistory(async () => {
+      const selected = await api<SavedChatDetail>(chatHistoryPath + '/' + id, historyOptions)
+      startOver()
+      setSaved(selected)
+      setTurns(selected.messages)
+      setShowHistory(false)
+      setRenameChat(undefined)
+    })
+  }
+
+  async function renameSaved(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!renameChat?.title.trim()) return
+    const { id, title } = renameChat
+    await withHistory(async () => {
+      const row = await api<SavedChat>(chatHistoryPath + '/' + id, {
+        ...historyOptions, method: 'PUT', body: { title },
+      })
+      setSavedChats(previous => previous.map(item => item.id === id ? row : item))
+      if (saved?.id === id) setSaved(row)
+      setRenameChat(undefined)
+    })
+  }
+
+  async function deleteSaved(id?: string) {
+    if (!window.confirm(id ? 'Xóa cuộc trò chuyện này?' : 'Xóa toàn bộ lịch sử trò chuyện của bạn?')) return
+    await withHistory(async () => {
+      await api(chatHistoryPath + (id ? '/' + id : ''), { ...historyOptions, method: 'DELETE' })
+      setSavedChats(previous => id ? previous.filter(row => row.id !== id) : [])
+      if (!id || saved?.id === id) {
+        newConversation()
+        setShowHistory(true)
+      }
+      setRenameChat(undefined)
+    })
+  }
+
   const limitReached = provider === 'gemini' && messages.length >= 8
   const actionDisabled = pending || busy || Boolean(input.trim())
   return <div className="trade-chat">
@@ -436,14 +558,44 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
         </span>
       </div>
       <div className="assistant-header-actions">
-        <button type="button" title="Cuộc trò chuyện mới" aria-label="Cuộc trò chuyện mới" disabled={busy || pending}
-          onClick={() => { startOver(); setTurns([]) }}>＋</button>
+        <button type="button" title="Cuộc trò chuyện mới" aria-label="Cuộc trò chuyện mới" disabled={busy || pending || historyBusy}
+          onClick={newConversation}>＋</button>
+        {accountId && <button type="button" title="Lịch sử trò chuyện" aria-label="Lịch sử trò chuyện"
+          aria-pressed={showHistory} disabled={busy || pending || historyBusy}
+          onClick={() => showHistory ? setShowHistory(false) : void openHistory()}>☰</button>}
         <button type="button" title={expanded ? 'Thu nhỏ kích thước' : 'Mở rộng'} aria-label={expanded ? 'Thu nhỏ kích thước' : 'Mở rộng'} onClick={onExpand}>⛶</button>
         <button type="button" title="Thu gọn" aria-label="Thu gọn" onClick={onMinimize}>−</button>
         <button type="button" title="Đóng chat" aria-label="Đóng chat" disabled={busy || pending} onClick={onCancel}>×</button>
       </div>
     </header>
-    {provider === undefined ? <p className="loading-state" role="status">Đang kiểm tra trợ lý…</p> : <>
+    {historyError && <p className="error" role="alert">{historyError} {!showHistory && <button type="button"
+      className="secondary" onClick={() => { startOver(); setHistoryReload(previous => previous + 1) }}>Thử tải lại</button>}</p>}
+    {showHistory ? <section className="assistant-history" aria-label="Lịch sử trò chuyện" aria-busy={historyBusy}>
+      <div className="assistant-history-heading"><h3>Lịch sử trò chuyện</h3>
+        {savedChats.length > 0 && <button type="button" className="secondary" disabled={historyBusy}
+          onClick={() => void deleteSaved()}>Xóa toàn bộ</button>}
+      </div>
+      {historyBusy && <p role="status">Đang tải lịch sử…</p>}
+      {!historyBusy && savedChats.length === 0 && <p>Chưa có cuộc trò chuyện đã lưu.</p>}
+      <ul>{savedChats.map(row => <li key={row.id}>
+        {renameChat?.id === row.id ? <form onSubmit={event => void renameSaved(event)}>
+          <label>Tiêu đề<input value={renameChat.title} maxLength={80}
+            onChange={event => setRenameChat({ id: row.id, title: event.target.value })} /></label>
+          <div><button type="submit" disabled={historyBusy}>Lưu</button>
+            <button type="button" className="secondary" onClick={() => setRenameChat(undefined)}>Hủy</button></div>
+        </form> : <>
+          <button type="button" className="secondary assistant-history-open" disabled={historyBusy}
+            aria-current={saved?.id === row.id ? 'true' : undefined} onClick={() => void openSaved(row.id)}>{row.title}</button>
+          <div className="assistant-history-actions">
+            <button type="button" className="secondary" disabled={historyBusy} aria-label={'Đổi tên ' + row.title}
+              onClick={() => setRenameChat({ id: row.id, title: row.title })}>Đổi tên</button>
+            <button type="button" className="secondary" disabled={historyBusy} aria-label={'Xóa ' + row.title}
+              onClick={() => void deleteSaved(row.id)}>Xóa</button>
+          </div>
+        </>}
+      </li>)}</ul>
+    </section> : provider === undefined || historyBusy ? <p className="loading-state" role="status">Đang mở trợ lý…</p> : <>
+        {accountId && <p className="assistant-history-notice">Hội thoại được lưu trong tài khoản. Bạn có thể xóa trong Lịch sử. Không nhập mật khẩu hoặc thông tin nhận dạng.</p>}
         <ol ref={conversation} className="chat-turns" tabIndex={0} aria-label="Cuộc trò chuyện" aria-live="polite">
           <li className="assistant"><strong>Trợ lý GoldWise</strong> {provider === 'gemini'
             ? 'Bạn đã mua hay bán vàng? Hãy kể về một giao dịch bạn muốn ghi.'
@@ -626,9 +778,10 @@ function QuickPortfolio({ overviewRevision, onAccount, onExpired }: {
   </section>
 }
 
-function FloatingAssistant({ signedIn, available, onChanged, onExpired }: {
-  signedIn: boolean; available: boolean; onChanged: () => void; onExpired: () => void
+function FloatingAssistant({ user, available, onChanged, onExpired }: {
+  user: User | null; available: boolean; onChanged: () => void; onExpired: () => void
 }) {
+  const signedIn = user !== null
   const [visibility, setVisibility] = useState<'closed' | 'open' | 'minimized'>('closed')
   const open = available && visibility === 'open'
   const [expanded, setExpanded] = useState(false)
@@ -644,13 +797,10 @@ function FloatingAssistant({ signedIn, available, onChanged, onExpired }: {
   }, [open])
 
   useEffect(() => {
-    if (!signedIn || !open || data) return
+    if (!user || !open || data) return
     const controller = new AbortController()
     const { signal } = controller
-    void Promise.all([
-      api<User>('/auth/me', { session: true, signal }),
-      api<Product[]>('/market/products', { signal }),
-    ]).then(([user, products]) => {
+    void api<Product[]>('/market/products', { signal }).then(products => {
       if (!signal.aborted) setData({ user, products })
     }).catch(failure => {
       if (signal.aborted) return
@@ -658,7 +808,7 @@ function FloatingAssistant({ signedIn, available, onChanged, onExpired }: {
       else setError(errorMessage(failure))
     })
     return () => controller.abort()
-  }, [signedIn, open, attempt, data, onExpired])
+  }, [user, open, attempt, data, onExpired])
 
   function close() {
     setVisibility('closed')
@@ -914,6 +1064,16 @@ function App() {
   const signingIn = privatePage && !signedIn
 
   useEffect(() => {
+    function refreshSession(event: StorageEvent) {
+      if (event.key !== sessionChangeKey) return
+      setSession('checking')
+      setSessionCheck(value => value + 1)
+    }
+    window.addEventListener('storage', refreshSession)
+    return () => window.removeEventListener('storage', refreshSession)
+  }, [])
+
+  useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
     void api<User>('/auth/me', { session: true, signal })
@@ -926,7 +1086,10 @@ function App() {
 
   const end = useCallback((expired = false) => {
     setSession(expired ? 'expired' : 'signed-out')
-    if (!expired) setPage('account')
+    if (!expired) {
+      signalSessionChange()
+      setPage('account')
+    }
   }, [])
   const openAccount = useCallback(() => setPage('account'), [])
   const overviewExpired = useCallback(() => {
@@ -968,9 +1131,9 @@ function App() {
           <p role="alert">Chưa kiểm tra được phiên đăng nhập.</p>
           <button type="button" onClick={() => { setSession('checking'); setSessionCheck(value => value + 1) }}>Thử lại</button>
         </section>
-        : <AccountForm onLogin={() => { setSession('checking'); setSessionCheck(value => value + 1) }} />)}
+        : <AccountForm onLogin={() => { signalSessionChange(); setSession('checking'); setSessionCheck(value => value + 1) }} />)}
     </main>
-    <FloatingAssistant key={user?.id ?? 'guest'} signedIn={signedIn} available={!signingIn}
+    <FloatingAssistant key={user?.id ?? 'guest'} user={user} available={!signingIn}
       onExpired={overviewExpired} onChanged={() => setAssistantRevision(value => value + 1)} />
   </>
 }
