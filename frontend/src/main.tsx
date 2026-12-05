@@ -75,7 +75,9 @@ function AccountForm({ onLogin }: { onLogin: () => void }) {
 
   return (
     <section className="card account" aria-labelledby="account-title">
-      <h1 id="account-title">{registering ? 'Đăng ký tài khoản' : 'Đăng nhập'}</h1>
+      <div className="account-title"><span className="icon-tile"><Icon name="gold" /></span>
+        <h1 id="account-title">{registering ? 'Đăng ký tài khoản' : 'Đăng nhập'}</h1>
+      </div>
       <p>{registering ? 'Tạo tài khoản để theo dõi danh mục vàng và lãi/lỗ cá nhân.' : 'Xem danh mục vàng cá nhân và lịch sử giao dịch của bạn.'}</p>
       {notice && <p className="account-success" role="status">{notice}</p>}
       <form key={String(registering)} onSubmit={submit} aria-busy={busy}>
@@ -210,7 +212,7 @@ type AssistantDraft = {
 function AssistantMessage({ text }: { text: string }) {
   const inline = (line: string) => line.split(/(\*\*[^*]+\*\*)/).map((part, index) =>
     part.startsWith('**') && part.endsWith('**') ? <b key={index}>{part.slice(2, -2)}</b> : part)
-  const lines = text.split('\n')
+  const lines = text.split('\n').map(line => line.replace(/^Mô hình Naive · (?=iGold chốt ngày )/, ''))
   const cells = (row: string) => row.trim().slice(1, -1).split('|').map(value => value.trim())
   const blocks = []
   for (let row = 0; row < lines.length; row++) {
@@ -254,7 +256,6 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
   type Provider = 'ollama' | 'portfolio' | 'gemini' | 'groq' | 'prices'
   const [provider, setProvider] = useState<Provider | undefined>(accountId ? undefined : 'prices')
   const [aiOnline, setAiOnline] = useState<boolean>()
-  const [inferenceVerified, setInferenceVerified] = useState(false)
   const [newTrade, setNewTrade] = useState<TradeType>()
   const [messages, setMessages] = useState<string[]>([])
   const [turns, setTurns] = useState<ChatTurn[]>([])
@@ -301,14 +302,13 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
   useEffect(() => {
     if (!accountId) return
     const controller = new AbortController()
-    const check = () => void api<{ provider: Provider | null; ai_online?: boolean; inference_verified?: boolean }>('/trade-assistant/availability', {
+    const check = () => void api<{ provider: Provider | null; ai_online?: boolean }>('/trade-assistant/availability', {
       session: true, signal: controller.signal,
     }).then(result => {
       if (!controller.signal.aborted) {
         setProvider(result.provider ?? 'prices')
         if (result.provider !== 'groq' || typeof result.ai_online === 'boolean') {
           setAiOnline(result.ai_online)
-          setInferenceVerified(Boolean(result.inference_verified))
         }
       }
     }).catch(() => {
@@ -390,7 +390,6 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
       if (activeChat) setSaved({ ...activeChat, turns: activeChat.turns + 1 })
       if (typeof result.ai_online === 'boolean') {
         setAiOnline(result.ai_online)
-        setInferenceVerified(result.ai_online)
       }
       if (result.accepted) {
         setMessages(result.reset_context ? [] : nextMessages)
@@ -552,9 +551,8 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
       <span className="assistant-avatar"><Icon name="bot" /></span>
       <div className="assistant-heading"><h2 id="assistant-heading">Trợ lý GoldWise</h2>
         <span role="status" className={aiOnline ? 'assistant-online' : ''}>
-          {provider === 'prices' ? 'Tra cứu giá SJC' : aiOnline === true
-            ? (inferenceVerified ? 'AI Online · đã phản hồi' : 'AI đã kết nối') : aiOnline === false
-              ? (provider === 'groq' ? 'Chế độ cơ bản' : 'AI Offline · chế độ cơ bản') : 'Trợ lý tài sản'}
+          {provider === 'prices' ? 'Giá vàng SJC và dự báo' : aiOnline === false
+            ? 'Tra cứu và ghi giao dịch thủ công' : 'Giá vàng, dự báo và tài sản'}
         </span>
       </div>
       <div className="assistant-header-actions">
@@ -575,6 +573,7 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
         {savedChats.length > 0 && <button type="button" className="secondary" disabled={historyBusy}
           onClick={() => void deleteSaved()}>Xóa toàn bộ</button>}
       </div>
+      <p className="assistant-history-notice">Hội thoại được lưu trong tài khoản. Bạn có thể xóa tại đây.</p>
       {historyBusy && <p role="status">Đang tải lịch sử…</p>}
       {!historyBusy && savedChats.length === 0 && <p>Chưa có cuộc trò chuyện đã lưu.</p>}
       <ul>{savedChats.map(row => <li key={row.id}>
@@ -595,12 +594,11 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
         </>}
       </li>)}</ul>
     </section> : provider === undefined || historyBusy ? <p className="loading-state" role="status">Đang mở trợ lý…</p> : <>
-        {accountId && <p className="assistant-history-notice">Hội thoại được lưu trong tài khoản. Bạn có thể xóa trong Lịch sử. Không nhập mật khẩu hoặc thông tin nhận dạng.</p>}
         <ol ref={conversation} className="chat-turns" tabIndex={0} aria-label="Cuộc trò chuyện" aria-live="polite">
           <li className="assistant"><strong>Trợ lý GoldWise</strong> {provider === 'gemini'
             ? 'Bạn đã mua hay bán vàng? Hãy kể về một giao dịch bạn muốn ghi.'
-            : provider === 'prices' ? 'Chào bạn! Bạn có thể hỏi giá vàng SJC hiện tại hoặc dự báo giá chốt.'
-              : 'Chào bạn! Bạn muốn xem tài sản, giá vàng hay ghi một giao dịch?'}</li>
+            : provider === 'prices' ? 'Hỏi giá vàng SJC TP.HCM hiện tại hoặc dự báo giá chốt hôm nay và ngày mai.'
+              : 'Tra giá vàng SJC, dự báo hôm nay và ngày mai, xem tài sản hoặc ghi giao dịch.'}</li>
           {turns.map((turn, index) => <li key={index} className={turn.role}>
             <strong>{turn.role === 'user' ? 'Bạn' : 'GoldWise'}</strong>
             {turn.role === 'user' ? turn.text : <AssistantMessage text={turn.text} />}
@@ -612,13 +610,11 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
           </span></li>}
         </ol>
         {turns.length === 0 && !pending && !newTrade && <div className="assistant-suggestions">
-          {(provider === 'prices' ? ['Giá vàng hôm nay?', 'Dự báo giá vàng ngày mai?']
-            : ['Tôi đang giữ bao nhiêu vàng?', 'Dự báo giá vàng ngày mai?']).map(prompt =>
+          {(provider === 'prices' ? ['Giá vàng SJC hiện tại bao nhiêu?', 'Dự báo giá vàng hôm nay và ngày mai thế nào?']
+            : ['Tôi đang giữ bao nhiêu vàng?', 'Dự báo giá vàng hôm nay và ngày mai thế nào?']).map(prompt =>
             <button type="button" className="secondary" key={prompt} onClick={() => { setInput(prompt); composer.current?.focus() }}>{prompt}</button>)}
         </div>}
-        {provider === 'ollama' && <p>Ollama xử lý câu ghi giao dịch trên máy đang chạy GoldWise.</p>}
-        {provider === 'gemini' && <p>Nội dung bạn gửi được chuyển tới Gemini để hiểu giao dịch.</p>}
-        {provider === 'groq' && <p>Groq xử lý câu hỏi cần AI. GoldWise giữ số liệu tài khoản ở máy chủ. Vui lòng bỏ thông tin nhận dạng khi nhập.</p>}
+        <p className="assistant-privacy">Không nhập mật khẩu hoặc thông tin cá nhân.</p>
         <form className="assistant-composer" onSubmit={event => void send(event)}>
           <label aria-label="Tin nhắn"><textarea ref={composer} aria-label="Tin nhắn" onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -966,16 +962,16 @@ function Dashboard({ user, onEnd, showTrades, assistantRevision, onTradeBusy }: 
     </header>
     {loadError && <div className="notice" role="alert">{loadError} <button className="secondary" onClick={() => setRevision(value => value + 1)}>Thử lại</button></div>}
     {loading && <p className="loading-state" role="status">Đang tải dữ liệu…</p>}
-    {!showTrades && portfolio && <section className="card" aria-label="Danh mục tài sản">
+    {!showTrades && portfolio && <section className="card portfolio-card" aria-label="Danh mục tài sản">
       <div className="metrics portfolio-summary">
         <div className="metric-hero"><span>Tổng giá trị tài sản</span><strong>{money(portfolio.market_value)}</strong></div>
-        <div className="metric-weight"><span>Khối lượng nắm giữ</span><strong>{goldWeight(totalWeight)}</strong></div>
-        <div className="metric-profit"><span>Tổng lãi/lỗ</span><ProfitValue value={portfolio.total_pl} /></div>
+        <div className="metric-profit"><span>Lãi/lỗ chưa thực hiện</span><ProfitValue value={portfolio.unrealized_pl} /></div>
+        <div className="metric-weight"><span>Đang nắm giữ</span><strong>{goldWeight(totalWeight)}</strong></div>
+        <div><span>Giá vốn còn lại</span><strong>{money(portfolio.cost)}</strong></div>
       </div>
       <div className="metrics portfolio-breakdown">
-        <div><span>Giá vốn còn lại</span><strong>{money(portfolio.cost)}</strong></div>
         <div><span>Lãi/lỗ đã thực hiện</span><ProfitValue value={portfolio.realized_pl} /></div>
-        <div><span>Lãi/lỗ chưa thực hiện</span><ProfitValue value={portfolio.unrealized_pl} /></div>
+        <div><span>Tổng lãi/lỗ</span><ProfitValue value={portfolio.total_pl} /></div>
         {unrealizedRate !== null && <div><span>Tỷ suất chưa thực hiện trên giá vốn còn lại</span><strong>{unrealizedRate}</strong></div>}
       </div>
       {portfolio.holdings.length > 0 && <p>Định giá theo giá SJC mua vào tại khu vực của sản phẩm.</p>}
@@ -1025,11 +1021,15 @@ function Dashboard({ user, onEnd, showTrades, assistantRevision, onTradeBusy }: 
         <button type="submit" className="secondary">Lọc</button>
       </form>
       {!trades.length && !loading ? <p>Chưa có giao dịch trong danh sách.</p> : <div className="table-scroll" role="region" tabIndex={0} aria-label="Bảng giao dịch, có thể cuộn ngang">
-        <table className="transactions-table"><thead><tr><th>Ngày</th><th>Sản phẩm</th><th>Loại</th><th>Khối lượng</th><th>Đơn giá (₫/g)</th><th>Phí</th><th>Thao tác</th></tr></thead>
+        <table className="transactions-table"><thead><tr><th>Ngày</th><th>Loại</th><th>Sản phẩm</th><th>Khối lượng</th><th>Đơn giá (₫/g)</th><th>Thành tiền trước phí</th><th>Phí</th><th>Thao tác</th></tr></thead>
           <tbody>{trades.map(trade => <tr key={trade.id}>
-            <td>{formatDate(trade.transaction_date)}</td><td>{productName(trade.product_id)}</td>
-            <td>{trade.type === 'BUY' ? 'Mua' : 'Bán'}</td>
-            <td>{quantityFormat.format(trade.quantity_gram)} g</td><td>{money(trade.unit_price)}</td><td>{money(trade.fee)}</td>
+            <td>{formatDate(trade.transaction_date)}</td>
+            <td><span className={trade.type === 'BUY' ? 'trade-label trade-buy' : 'trade-label trade-sell'}>
+              <span aria-hidden="true">{trade.type === 'BUY' ? '↓' : '↑'}</span> {trade.type === 'BUY' ? 'Mua' : 'Bán'}
+            </span></td><td>{productName(trade.product_id)}</td>
+            <td className="numeric">{quantityFormat.format(trade.quantity_gram)} g</td><td className="numeric">{money(trade.unit_price)}</td>
+            <td className="numeric"><strong>{money(Number(trade.quantity_gram) * Number(trade.unit_price))}</strong></td>
+            <td className="numeric">{money(trade.fee)}</td>
             <td className="actions">
               <button type="button" className="secondary" disabled={busy} onClick={() => {
                 setEditing(trade)
@@ -1123,7 +1123,7 @@ function App() {
       ) : undefined}
         onMarket={() => setPage('market')} onForecast={() => setPage('forecast')} onAccount={openAccount} />}
       {page === 'market' && <Market />}
-      {page === 'forecast' && <ForecastPage signedIn={signedIn} />}
+      {page === 'forecast' && <ForecastPage />}
       {page === 'evaluation' && <EvaluationPage />}
       {privatePage && (user ? <Dashboard user={user} onEnd={end} showTrades={page === 'trades'} assistantRevision={assistantRevision} onTradeBusy={setTransactionBusy} />
         : session === 'checking' ? <p className="loading-state" role="status">Đang kiểm tra phiên đăng nhập…</p>

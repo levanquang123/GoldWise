@@ -21,9 +21,6 @@ const sourceLabels: Record<string, string> = {
   'sjc.com.vn': 'SJC', 'igoldvn.com': 'iGold', 'gold-api.com': 'Gold API', 'frankfurter.dev': 'Frankfurter',
 }
 const quoteSources = { gold: 'SJC', globe: 'Gold API', exchange: 'Frankfurter' }
-const freshnessLabels: Record<QuoteStatus, string> = {
-  current: 'Trong ngưỡng cập nhật', stale: 'Dữ liệu đã cũ', unavailable: 'Chưa có dữ liệu dùng được',
-}
 
 function QuoteCard({ title, icon, status, quote, children }: {
   title: string; icon: 'gold' | 'globe' | 'exchange'; status: QuoteStatus; quote: Quote | null; children: React.ReactNode
@@ -33,11 +30,9 @@ function QuoteCard({ title, icon, status, quote, children }: {
     {quote && children}
     <div className="quote-source">
       <p>{quote ? sourceLabels[quote.source] ?? quote.source : quoteSources[icon]}
-        {' · '}<span className={status === 'stale' ? 'quote-stale' : undefined}>{freshnessLabels[status]}</span></p>
-      {quote && <>
-        <p>{quote.observed_at ? `Báo giá lúc ${vietnamTimestamp(quote.observed_at)}` : `Ngày dữ liệu ${day(quote.business_date)}`}</p>
-        <p>GoldWise nhận lúc {vietnamTimestamp(quote.available_at)} (giờ VN)</p>
-      </>}
+        {quote && ` · ${quote.observed_at ? vietnamTimestamp(quote.observed_at) : day(quote.business_date)}`}
+        {status === 'stale' && <span className="quote-stale"> · Báo giá đã cũ</span>}
+        {status === 'unavailable' && ' · Chưa có báo giá'}</p>
     </div>
   </article>
 }
@@ -60,14 +55,14 @@ export function MarketQuotes({ snapshot }: { snapshot: MarketSnapshot }) {
     <QuoteCard title="Vàng thế giới" icon="globe" {...snapshot.spot}>
       {snapshot.spot.quote && <QuoteValue value={snapshot.spot.quote.value} unit="USD/oz troy" />}
     </QuoteCard>
-    <QuoteCard title="Tỷ giá tham chiếu" icon="exchange" {...snapshot.fx}>
+    <QuoteCard title="Tỷ giá USD/VND" icon="exchange" {...snapshot.fx}>
       {snapshot.fx.quote && <QuoteValue value={snapshot.fx.quote.value} unit="VND/USD" />}
     </QuoteCard>
     <aside className="quote-card quote-equivalent">
       <h3 className="section-with-icon"><span className="icon-tile"><Icon name="chart" /></span>Vàng thế giới quy đổi</h3>
       {snapshot.world_vnd_per_luong === null ? <p>Chưa đủ dữ liệu mới để quy đổi.</p>
         : <QuoteValue value={snapshot.world_vnd_per_luong} unit="₫/lượng" format={wholeDong} />}
-      <p>Quy đổi từ các mốc Gold API và Frankfurter hiển thị bên cạnh.</p>
+      <p>Theo giá vàng thế giới và tỷ giá trên.</p>
     </aside>
   </section>
 }
@@ -139,11 +134,11 @@ export function Market() {
       <section className="card">
         <h2>Lịch sử giá chốt ngày</h2>
         <IGoldAttribution />
-        <p>Giá cuối mỗi ngày theo giờ Việt Nam. Hiển thị tối đa 30 ngày có dữ liệu.</p>
+        <p>Giá cuối ngày theo giờ Việt Nam · tối đa 30 ngày.</p>
         <form className="filters market-filters" onSubmit={filter}>
           <label>Từ ngày<input name="date_from" type="date" /></label>
           <label>Đến ngày<input name="date_to" type="date" /></label>
-          <button type="submit" className="secondary" disabled={loading}>Lọc</button>
+          <button type="submit" className="secondary" disabled={loading}>Xem khoảng ngày</button>
         </form>
         {!loading && !error && (history.length ? <>
           <Suspense fallback={<p className="loading-state" role="status">Đang tải biểu đồ…</p>}>

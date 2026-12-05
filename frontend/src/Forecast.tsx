@@ -17,10 +17,6 @@ type Impact = {
   forecast: ForecastRecord | null; quantity_gram: DecimalValue | null
   current_buy: DecimalValue | null; current_quote_observed_at: string | null; value_change: DecimalValue | null
 }
-type ShadowForecast = {
-  policy: string; target_date: string; base_date: string; issued_at: string
-  naive_price: DecimalValue; candidate_price: DecimalValue
-}
 type Scores = {
   mae: number; mse: number; rmse: number; mape_percent: number; r2: number; directional_accuracy_percent: number
 }
@@ -46,8 +42,7 @@ export const statusLabels: Record<ForecastRecord['status'], string> = {
 }
 
 function ForecastIssue({ forecast }: { forecast: ForecastRecord }) {
-  return <p className="forecast-issue">{names[forecast.model_name] ?? forecast.model_name} · Tham chiếu {day(forecast.base_date)}
-    {' · '}Phát hành {timestamp(forecast.issued_at)} (giờ Việt Nam)</p>
+  return <p className="forecast-issue">Cập nhật {timestamp(forecast.issued_at)} · Giá chốt iGold ngày {day(forecast.base_date)}</p>
 }
 
 function ForecastChange({ label, today, tomorrow }: { label: string; today: DecimalValue | null; tomorrow: DecimalValue | null }) {
@@ -56,9 +51,10 @@ function ForecastChange({ label, today, tomorrow }: { label: string; today: Deci
 
   const change = Math.round((Number(tomorrow) - base) * 100) / 100
   const state = change > 0 ? 'positive' : change < 0 ? 'negative' : 'neutral'
-  const direction = change > 0 ? 'Tăng' : change < 0 ? 'Giảm' : 'Không đổi'
+  const direction = change > 0 ? 'Tăng' : 'Giảm'
   return <div><dt>{label}</dt><dd className={state}>
-    <span>{direction}</span> <strong>{signed.format(change)} ₫/lượng</strong> <span>({displayPercent(change, base)})</span>
+    {change === 0 ? <span>Không thay đổi so với hôm nay</span>
+      : <><span>{direction}</span> <strong>{signed.format(change)} ₫/lượng</strong> <span>({displayPercent(change, base)})</span></>}
   </dd></div>
 }
 
@@ -69,7 +65,7 @@ export function ForecastDays({ days, compact = false }: { days: ForecastDay[]; c
     && today.base_date === tomorrow.base_date && today.issued_at === tomorrow.issued_at
   return <>
     {sharedIssue && <ForecastIssue forecast={today} />}
-    {days.map(({ target_date, forecast }, index) => <article className="forecast-day" key={target_date}>
+    <div className="forecast-days">{days.map(({ target_date, forecast }, index) => <article className="forecast-day" key={target_date}>
       <h3>{index === 0 ? 'Hôm nay' : 'Ngày mai'} · {day(target_date)}</h3>
       {forecast ? <>
         <div className="metrics forecast-metrics">
@@ -82,46 +78,19 @@ export function ForecastDays({ days, compact = false }: { days: ForecastDay[]; c
           Giá chốt thực tế {price(forecast.actual_price)} mua vào và {price(forecast.actual_sell_price)} bán ra (₫/lượng).
         </p>}
       </> : <p>Chưa có dự báo giá chốt cho ngày này.</p>}
-    </article>)}
+    </article>)}</div>
     {today && tomorrow && <div className="forecast-change">
       <h3>Ngày mai so với hôm nay</h3>
       <dl>
         <ForecastChange label="Cửa hàng mua vào" today={today.predicted_price} tomorrow={tomorrow.predicted_price} />
         <ForecastChange label="Cửa hàng bán ra" today={today.predicted_sell_price} tomorrow={tomorrow.predicted_sell_price} />
       </dl>
-      <p>So sánh hai mức dự báo. Tỷ lệ tính trên giá dự báo hôm nay.</p>
     </div>}
     {days.some(day => day.forecast) && <IGoldAttribution forecast />}
   </>
 }
 
-function PrivateForecasts({ revision }: { revision: number }) {
-  const [records, setRecords] = useState<ShadowForecast[] | null>(null)
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void api<ShadowForecast[]>('/forecasts/shadow', { session: true, signal: controller.signal })
-      .then(rows => { if (!controller.signal.aborted) setRecords(rows) })
-      .catch(() => { if (!controller.signal.aborted) setRecords(null) })
-    return () => controller.abort()
-  }, [revision])
-
-  if (records === null) return null
-  return <section className="card">
-    <h2>Dự báo sơ bộ 20:00 · Riêng tư</h2>
-    <p>Đây là dự báo thử nghiệm, chưa được kiểm chứng dài hạn.</p>
-    {records.length ? records.map(record => <article key={`${record.policy}-${record.target_date}`}>
-      <h3>Ngày mục tiêu {day(record.target_date)}</h3>
-      <p>Giá tham chiếu chốt ngày {day(record.base_date)} · Phát hành {timestamp(record.issued_at)} (giờ Việt Nam)</p>
-      <div className="metrics forecast-metrics">
-        <div><span>Naive</span><strong>{number.format(record.naive_price)} ₫/lượng</strong></div>
-        <div><span>XGBoost lợi suất</span><strong>{number.format(record.candidate_price)} ₫/lượng</strong></div>
-      </div>
-    </article>) : <p>Chưa có lượt chạy kín đã lưu.</p>}
-  </section>
-}
-
-export function ForecastPage({ signedIn }: { signedIn: boolean }) {
+export function ForecastPage() {
   const [days, setDays] = useState<ForecastDay[]>([])
   const [history, setHistory] = useState<ForecastRecord[]>([])
   const [loading, setLoading] = useState(true)
@@ -149,14 +118,12 @@ export function ForecastPage({ signedIn }: { signedIn: boolean }) {
     return () => controller.abort()
   }, [revision])
 
-  const comparisons = days.flatMap(({ forecast }) => forecast ? history.filter(row =>
-    row.model_name !== forecast.model_name && row.target_date === forecast.target_date && row.product_id === forecast.product_id
-    && row.version === forecast.version && row.publication_date === forecast.publication_date,
-  ) : [])
+  const mainModel = days.find(day => day.forecast)?.forecast?.model_name ?? 'naive'
+  const mainHistory = history.filter(row => row.model_name === mainModel)
 
   return <>
     <header className="workspace-title">
-      <div><h1>Dự báo giá SJC</h1><p>Giá chốt vàng miếng SJC tại TP. Hồ Chí Minh, tính theo đồng/lượng.</p></div>
+      <div><h1>Dự báo giá SJC</h1><p>Vàng miếng SJC tại TP. Hồ Chí Minh · đồng/lượng</p></div>
       <button type="button" className="secondary" disabled={loading} onClick={() => setRevision(value => value + 1)}>Làm mới</button>
     </header>
     {loading && <p className="loading-state" role="status">Đang tải dự báo…</p>}
@@ -164,44 +131,45 @@ export function ForecastPage({ signedIn }: { signedIn: boolean }) {
     {!loading && !error && <section className="card">
       <h2>Dự báo giá chốt hôm nay và ngày mai</h2>
       <ForecastDays days={days} />
-      <p>Naive dùng giá mua vào và bán ra của ngày tham chiếu. GoldWise cập nhật dự báo khi có giá chốt iGold trong lượt 09:30.</p>
+      <p className="forecast-issue">Giá chốt thực tế có thể khác dự báo.</p>
     </section>}
-    {signedIn && <PrivateForecasts revision={revision} />}
-    {!loading && !error && comparisons.length > 0 && <section className="card">
-      <h2>So sánh mô hình theo ngày dự báo</h2>
-      <div className="metrics forecast-metrics">
-        {comparisons.map(row => <div key={row.id}>
-          <span>{names[row.model_name] ?? row.model_name} · {day(row.target_date)}</span>
-          <strong>Mua vào {number.format(row.predicted_price)} ₫/lượng</strong>
-          {row.predicted_sell_price != null && <strong>Bán ra {number.format(row.predicted_sell_price)} ₫/lượng</strong>}
-          <span>Giá tham chiếu ngày {day(row.base_date)}</span>
-          <span>Phát hành {timestamp(row.issued_at)}</span>
-        </div>)}
-      </div>
-    </section>}
-    {!loading && !error && history.length > 0 && <section className="card">
+    {!loading && !error && mainHistory.length > 0 && <section className="card">
       <h2>Đối chiếu dự báo với giá chốt thực tế</h2>
       <Suspense fallback={<p className="loading-state" role="status">Đang tải biểu đồ đối chiếu…</p>}>
-        <ForecastHistoryChart history={history} modelLabels={names} />
+        <ForecastHistoryChart history={mainHistory} modelLabels={{ [mainModel]: 'Dự báo' }} />
       </Suspense>
-      <details className="forecast-table">
-        <summary>Xem bảng dự báo đã phát hành</summary>
-        <p>Giá và sai số tính theo đồng/lượng.</p>
-        <div className="table-scroll" role="region" tabIndex={0} aria-label="Bảng dự báo đã phát hành, có thể cuộn ngang">
-          <table className="forecast-history-table">
-            <thead><tr><th>Ngày dự báo</th><th>Ngày tham chiếu</th><th>Mô hình</th><th>Phát hành</th><th>Dự báo mua vào / bán ra</th><th>Giá chốt mua vào / bán ra</th><th>Sai số mua vào / bán ra</th><th>Trạng thái</th></tr></thead>
-            <tbody>{history.map(row => <tr key={row.id}>
-              <td>{day(row.target_date)}</td><td>{day(row.base_date)}</td>
-              <td>{names[row.model_name] ?? row.model_name}</td><td>{timestamp(row.issued_at)}</td>
-              <td>{price(row.predicted_price)} / {price(row.predicted_sell_price)}</td>
-              <td>{price(row.actual_price)} / {price(row.actual_sell_price)}</td>
-              <td>{price(row.absolute_error)} / {price(row.absolute_sell_error)}</td>
-              <td>{statusLabels[row.status]}</td>
-            </tr>)}</tbody>
-          </table>
-        </div>
-      </details>
     </section>}
+  </>
+}
+
+function PublishedForecastDetails() {
+  const [history, setHistory] = useState<ForecastRecord[]>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    void api<ForecastRecord[]>('/forecasts/history', { signal: controller.signal })
+      .then(rows => { if (!controller.signal.aborted) setHistory(rows) })
+      .catch(failure => { if (!controller.signal.aborted) setError(errorMessage(failure)) })
+    return () => controller.abort()
+  }, [])
+  if (error) return <p className="notice" role="alert">{error}</p>
+  if (!history) return <p role="status">Đang tải dự báo đã phát hành…</p>
+  if (!history.length) return <p>Chưa có dự báo đã phát hành.</p>
+  return <>
+    <p>Giá và sai số tính theo đồng/lượng.</p>
+    <div className="table-scroll" role="region" tabIndex={0} aria-label="Bảng dự báo đã phát hành, có thể cuộn ngang">
+      <table className="forecast-history-table">
+        <thead><tr><th>Ngày dự báo</th><th>Ngày tham chiếu</th><th>Mô hình</th><th>Phát hành</th><th>Dự báo mua vào / bán ra</th><th>Giá chốt mua vào / bán ra</th><th>Sai số mua vào / bán ra</th><th>Trạng thái</th></tr></thead>
+        <tbody>{history.map(row => <tr key={row.id}>
+          <td>{day(row.target_date)}</td><td>{day(row.base_date)}</td>
+          <td>{names[row.model_name] ?? row.model_name}</td><td>{timestamp(row.issued_at)}</td>
+          <td>{price(row.predicted_price)} / {price(row.predicted_sell_price)}</td>
+          <td>{price(row.actual_price)} / {price(row.actual_sell_price)}</td>
+          <td>{price(row.absolute_error)} / {price(row.absolute_sell_error)}</td>
+          <td>{statusLabels[row.status]}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
   </>
 }
 
@@ -210,6 +178,7 @@ type RollingEvaluation = { version: string; selected: string; macro_mae: Record<
   validation: Record<string, RollingCell[]>; test: Record<string, RollingCell[]> }
 
 export function EvaluationPage() {
+  const [showPublished, setShowPublished] = useState(false)
   const [models, setModels] = useState<Evaluation[]>([])
   const [live, setLive] = useState<LiveEvaluation[]>([])
   const [rolling, setRolling] = useState<RollingEvaluation | null>(null)
@@ -256,12 +225,12 @@ export function EvaluationPage() {
     {error && <p className="notice" role="alert">{error}</p>}
     {!loading && !error && !models.length && <p>Chưa có kết quả đánh giá.</p>}
     {!loading && !error && models.length > 0 && <section className="card">
-      <h2>Backtest giá cửa hàng mua vào · Kỳ kế tiếp</h2>
+      <h2>Kiểm thử lịch sử · Giá mua vào kỳ kế tiếp</h2>
       <IGoldAttribution />
       <p>{models[0].sample_count} kỳ kiểm thử · {day(models[0].test_start)}–{day(models[0].test_end)}</p>
       {selected && <p>GoldWise dùng {names[selected.model_name] ?? selected.model_name} làm dự báo chính vì phương pháp này có sai số tuyệt đối trung bình (MAE) thấp nhất trên tập dùng để chọn mô hình.</p>}
       {comparable ? <figure className="price-chart">
-        <figcaption>So sánh RMSE trên tập test (đồng/lượng)</figcaption>
+        <figcaption>Sai số RMSE trên tập kiểm thử (đồng/lượng) · thấp hơn là tốt hơn</figcaption>
         <ul className="model-bars">
           {models.map(model => <li key={model.model_name}>
             <span>{names[model.model_name] ?? model.model_name}</span><strong>{number.format(model.test.rmse)} ₫</strong>
@@ -273,15 +242,25 @@ export function EvaluationPage() {
       </figure> : <p>Chưa có kết quả trên cùng tập test để so sánh RMSE.</p>}
       <div className="table-scroll" role="region" tabIndex={0} aria-label="Bảng kiểm thử kỳ kế tiếp, có thể cuộn ngang">
         <table className="evaluation-legacy-table">
-          <thead><tr><th>Mô hình</th><th>MAE validation</th><th>MAE test</th><th>RMSE test</th><th>MAPE</th><th>R²</th><th>Đúng hướng</th></tr></thead>
+          <thead><tr><th>Mô hình</th><th>MAE chọn mô hình</th><th>MAE kiểm thử</th><th>RMSE</th><th>MSE (₫²/lượng²)</th><th>MAPE</th><th>R²</th><th>Đúng hướng</th></tr></thead>
           <tbody>{models.map(model => <tr key={model.model_name}>
             <td>{names[model.model_name] ?? model.model_name}</td>
             <td>{number.format(model.validation.mae)} ₫</td><td>{number.format(model.test.mae)} ₫</td>
-            <td>{number.format(model.test.rmse)} ₫</td><td>{decimal.format(model.test.mape_percent)}%</td>
+            <td>{number.format(model.test.rmse)} ₫</td><td>{number.format(model.test.mse)}</td><td>{decimal.format(model.test.mape_percent)}%</td>
             <td>{decimal.format(model.test.r2)}</td><td>{number.format(model.test.directional_accuracy_percent)}%</td>
           </tr>)}</tbody>
         </table>
       </div>
+      <details className="metric-glossary">
+        <summary>Cách đọc các chỉ số</summary>
+        <dl>
+          <div><dt>MAE</dt><dd>Mỗi lần dự báo lệch trung bình bao nhiêu đồng mỗi lượng.</dd></div>
+          <div><dt>MSE và RMSE</dt><dd>Sai số bình phương trung bình và căn bậc hai của nó. Hai chỉ số nhấn mạnh những lần sai nhiều.</dd></div>
+          <div><dt>MAPE</dt><dd>Sai lệch tuyệt đối trung bình tính theo phần trăm giá thật.</dd></div>
+          <div><dt>R²</dt><dd>Mức độ dự báo theo sát biến động thực tế. Gần 1 là tốt hơn, giá trị có thể âm.</dd></div>
+          <div><dt>Đúng hướng</dt><dd>Tỷ lệ dự báo đúng xu hướng tăng, giảm hoặc đi ngang.</dd></div>
+        </dl>
+      </details>
       <p>MAE và RMSE tính theo đồng/lượng. Đúng hướng so với giá tham chiếu, với chênh lệch trong ±1 đồng/lượng được tính là đi ngang trong thực nghiệm V1.</p>
       {showBacktestChart && (chartError ? <p>Biểu đồ backtest chưa khả dụng.</p> : <img className="backtest-chart"
         key={revision} src={apiUrl('/evaluation/backtest/chart')}
@@ -303,6 +282,13 @@ export function EvaluationPage() {
         }))}</tbody>
       </table></div>
     </section>}
+    <section className="card">
+      <h2>Dự báo đã phát hành theo mô hình</h2>
+      <details className="forecast-table" onToggle={event => setShowPublished(event.currentTarget.open)}>
+        <summary>Xem bảng đối chiếu và sai số</summary>
+        {showPublished && <PublishedForecastDetails />}
+      </details>
+    </section>
     {!loading && !error && <section className="card">
       <h2>Đối chiếu dự báo sau phát hành</h2>
       <p>Kỳ dự báo tính theo số ngày từ ngày giá chốt tham chiếu. MAE tính theo đồng/lượng.</p>
