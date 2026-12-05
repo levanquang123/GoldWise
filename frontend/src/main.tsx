@@ -1133,7 +1133,7 @@ function App() {
         </section>
         : <AccountForm onLogin={() => { signalSessionChange(); setSession('checking'); setSessionCheck(value => value + 1) }} />)}
     </main>
-    <FloatingAssistant key={user?.id ?? 'guest'} user={user} available={!signingIn}
+    <FloatingAssistant key={user?.id ?? 'guest'} user={user} available={!signingIn && session !== 'checking'}
       onExpired={overviewExpired} onChanged={() => setAssistantRevision(value => value + 1)} />
   </>
 }
