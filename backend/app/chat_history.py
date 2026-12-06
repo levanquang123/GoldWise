@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 
-from backend.app.assistant_dialogue import market_follow_up, market_request
+from backend.app.assistant_dialogue import market_context, market_follow_up, market_request
 from backend.app.assistant_queries import FOLLOW_UP, PERIOD, explicit_intent
 from backend.app.auth import CurrentUser
 from backend.app.chat_privacy import REMOVED, contains_private_text
@@ -130,12 +130,12 @@ def lookup_follow_up(message: str) -> bool:
                 or (FOLLOW_UP.match(question) and (PERIOD.search(question) or len(question) < 32)))
 
 
-def recent_context(db, user_id, conversation_id, turns):
+def recent_context(db, user_id, conversation_id, turns, *, limit: int = 4):
     rows = db.execute(text("""SELECT m.content, m.context_allowed FROM goldwise.chat_messages m
         JOIN goldwise.chat_conversations c ON c.id=m.conversation_id
         WHERE c.id=:id AND c.user_id=:owner AND m.role='user' AND m.turn_number <= :turns
-        ORDER BY m.turn_number DESC LIMIT 4"""),
-        {"id": conversation_id, "owner": user_id, "turns": turns})
+        ORDER BY m.turn_number DESC LIMIT :limit"""),
+        {"id": conversation_id, "owner": user_id, "turns": turns, "limit": limit})
     context = []
     for row in rows:
         if not row.context_allowed:
@@ -144,13 +144,17 @@ def recent_context(db, user_id, conversation_id, turns):
     return list(reversed(context))
 
 
+def market_state(db, user_id, conversation_id, turns):
+    return market_context(recent_context(db, user_id, conversation_id, turns, limit=MAX_TURNS))
+
+
 def save_turn(db, user_id, conversation_id, expected_turns, question, answer):
     current = owned(db, user_id, conversation_id, lock=True)
     if current["turns"] != expected_turns:
         raise HTTPException(409, "Cuộc trò chuyện vừa thay đổi ở thiết bị khác. Hãy mở lại lịch sử.", headers=PRIVATE)
     name = full_name(db, user_id)
     user_text = safe_text(question, name) or REMOVED
-    reply_text = safe_text(answer.reply, name)[:6000]
+    reply_text = safe_text(answer._history_reply or answer.reply, name)[:6000]
     context_allowed = (answer.accepted and not answer.reset_context and answer.draft is None and answer.target is None
                        and user_text != REMOVED and (lookup_question(question) or lookup_follow_up(question)))
     turn = expected_turns + 1

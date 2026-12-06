@@ -13,19 +13,21 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Request as IncomingRequest, Response
 from fastapi.responses import StreamingResponse
 from anyio import CancelScope
 from starlette.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError
 from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 
-from backend.app import assistant_dialogue, groq_assistant, ollama_tunnel
+from backend.app import assistant_dialogue, assistant_sources, groq_assistant, ollama_tunnel
 from backend.app import chat_history
 from backend.app.chat_privacy import contains_private_text
 from backend.app.assistant_actions import hosted_portfolio_enabled, ollama_enabled, owned_transaction, router as actions_router
 from backend.app.assistant_queries import DAY, MONTH, explicit_intent, read_request, answer_query
 from backend.app.auth import CurrentUser
+from backend.app.auth_limits import source_address
 from backend.app.config import get_setting
 from backend.app.database import DBSession
 from backend.app.market import SJC_PRODUCT, VIETNAM
@@ -51,6 +53,7 @@ MODEL = "gemini-3.1-flash-lite"
 OLLAMA_MODEL = ollama_tunnel.MODEL
 OLLAMA_SLOT = BoundedSemaphore(1)
 logger = logging.getLogger(__name__)
+MARKET_INTENTS = {"market", "forecast", "forecast_comparison", "market_trend"}
 ENTRY = re.compile(r"\b(?:ghi giao dich|(?:mua|ban)\s+(?:\d|mot\b|hai\b|ba\b|bon\b|nam\b|vang\b|sjc\b))")
 QUESTION = re.compile(r"\?|\b(?:bao nhieu|nhieu (?:khong|ko|k)|lich su|thong ke|co nen)\b")
 INTRO = "Tôi hỗ trợ ghi giao dịch vàng đã thực hiện. Bạn có thể bắt đầu bằng câu như: Hôm qua tôi mua 2 chỉ SJC."
@@ -127,6 +130,7 @@ class ChatReply(BaseModel):
     operation: Literal["update", "delete"] | None = None
     reset_context: bool = False
     ai_online: bool | None = None
+    _history_reply: str | None = PrivateAttr(default=None)
 
 
 QUESTIONS = (
@@ -235,8 +239,11 @@ def availability(_: CurrentUser, response: Response) -> dict[str, str | bool | N
 
 
 @router.post("/prices")
-def price_chat(body: ChatInput, db: DBSession, response: Response) -> ChatReply:
+def price_chat(body: ChatInput, db: DBSession, response: Response, request: IncomingRequest = None) -> ChatReply:
     response.headers["Cache-Control"] = "no-store"
+    if assistant_sources.enabled():
+        return groq_reply(db, None, body.messages, datetime.now(VIETNAM),
+                          guest_source=source_address(request) if request is not None else "unknown")
     if answer := assistant_dialogue.price_answer(db, body.messages, datetime.now(VIETNAM)):
         return ChatReply(reply=answer)
     return ChatReply(reply="Bạn có thể hỏi giá vàng miếng SJC TP.HCM, biến động gần đây hoặc dự báo giá chốt đến ngày mốt.",
@@ -251,31 +258,99 @@ def basic_reply(db: DBSession, user_id: UUID, request, today: date) -> ChatReply
                      accepted=False, ai_online=False)
 
 
-def groq_reply(db: DBSession, user_id: UUID, messages: list[str], now: datetime) -> ChatReply:
+def groq_reply(db: DBSession, user_id: UUID | None, messages: list[str], now: datetime, *,
+               guest_source: str = "unknown") -> ChatReply:
     today = now.date()
-    request = read_request(messages)
-    if request and any(DAY.search(part) or MONTH.search(part) for part in request[1]):
+    routing = assistant_sources.enabled()
+    request = read_request(messages) if user_id is not None else None
+    if not routing and request and any(DAY.search(part) or MONTH.search(part) for part in request[1]):
         report("lookup")
         return ChatReply(reply=answer_query(db, user_id, request, today))
+    def fallback() -> ChatReply:
+        if routing and (reply := assistant_dialogue.price_answer(db, messages, now)):
+            return ChatReply(reply=reply, ai_online=False)
+        if user_id is None:
+            reply = assistant_sources.SIGN_IN if read_request(messages) else assistant_sources.GENERAL_FAILURE
+            return ChatReply(reply=reply, accepted=False, ai_online=False)
+        return basic_reply(db, user_id, request, today)
+
+    if routing:
+        if reply := assistant_dialogue.wellbeing_follow_up(messages):
+            return ChatReply(reply=reply)
+        if assistant_dialogue.market_follow_up(normalized(messages[-1]).strip(" ?.!")):
+            if reply := assistant_dialogue.price_answer(db, messages, now):
+                return ChatReply(reply=reply)
     key = groq_assistant.configured_key()
     if not key:
-        return basic_reply(db, user_id, request, today)
-    name = chat_history.full_name(db, user_id)
+        return fallback()
+    name = chat_history.full_name(db, user_id) if user_id is not None else None
     provider_messages = [chat_history.safe_text(message, name) for message in messages]
     if provider_messages[-1] != messages[-1]:
         return ChatReply(reply="Vui lòng bỏ thông tin cá nhân khỏi tin nhắn.", accepted=False)
     try:
         report("inference")
-        reserve_quota(db, user_id)
-        turn, quantities, dates = groq_assistant.classify(key, provider_messages, today)
+        if user_id is not None:
+            reserve_quota(db, user_id)
+        elif not assistant_sources.admit_guest(guest_source):
+            return fallback()
+        turn, quantities, dates = (groq_assistant.classify(key, provider_messages, today, route_sources=True)
+                                   if routing else groq_assistant.classify(key, provider_messages, today))
     except HTTPException as error:
         if error.status_code != 429:
             raise
-        return basic_reply(db, user_id, request, today)
+        return fallback()
     except groq_assistant.Unavailable as error:
         logger.info("Groq inference unavailable: %s", error)
-        return basic_reply(db, user_id, request, today)
+        return fallback()
 
+    if isinstance(turn, groq_assistant.SourceTurn):
+        general = turn.intent in {"general", "greeting", "small_talk", "thanks", "farewell"}
+        mixed = turn.intent in assistant_sources.READ_INTENTS and bool(turn.public_question)
+        if general or turn.intent == "web" or mixed:
+            proposed = turn.public_question or (messages[-1] if general else None)
+            question = assistant_sources.public_clause(messages[-1], proposed, mixed=mixed,
+                                                      today=today)
+            if question is not None and chat_history.safe_text(question, name) != question:
+                question = None
+            if not mixed:
+                reply = assistant_sources.answer(key, question, now, web=not general)
+                if general and (reply.endswith("?") or reply == assistant_sources.GENERAL_FAILURE):
+                    reply = assistant_dialogue.social_answer(messages[-1]) or reply
+                result = ChatReply(reply=reply, ai_online=True)
+                if not general:
+                    result._history_reply = assistant_sources.without_source_urls(reply)
+                return result
+            try:
+                remaining = [part for part in assistant_sources.CLAUSE.split(messages[-1])
+                             if question and part.strip(" .?!") and " ".join(part.split()).strip(" .?!") != question]
+                reply = (assistant_dialogue.market_answer(
+                    db, assistant_dialogue.market_request(" và ".join(remaining)), now)
+                    if remaining and turn.intent in MARKET_INTENTS and turn.product != "unsupported"
+                    else None)
+                internal = (ChatReply(reply=reply) if reply else
+                            groq_data_reply(db, user_id, messages, now, turn, quantities, dates, request))
+            except SQLAlchemyError:
+                db.rollback()
+                internal = ChatReply(reply="Mình chưa đọc được dữ liệu GoldWise cho phần này.")
+            report("inference")
+            public = assistant_sources.answer(key, question, now, web=True)
+            heading = f"**Dữ liệu GoldWise**\n{internal.reply}\n\n**Thông tin trên web**\n"
+            result = ChatReply(reply=heading + public, ai_online=True)
+            result._history_reply = heading + assistant_sources.without_source_urls(public)
+            return result
+        if turn.intent in MARKET_INTENTS and turn.product != "unsupported":
+            if reply := assistant_dialogue.price_answer(db, messages, now):
+                return ChatReply(reply=reply, ai_online=True)
+    return groq_data_reply(db, user_id, messages, now, turn, quantities, dates, request)
+
+
+def groq_data_reply(db, user_id, messages, now, turn, quantities, dates, request) -> ChatReply:
+    today = now.date()
+    if user_id is None and turn.intent in {"identity", "history", "portfolio", "profit", "statistics", "trade"}:
+        return ChatReply(reply=assistant_sources.SIGN_IN, accepted=False, ai_online=True)
+    if (request and turn.intent in {"history", "portfolio", "profit", "statistics"}
+            and any(DAY.search(part) or MONTH.search(part) for part in request[1])):
+        return ChatReply(reply=answer_query(db, user_id, request, today), ai_online=True)
     if turn.intent == "trade":
         directions = next((matches for message in reversed(messages) if (matches := trade_directions(message))), set())
         if request or TRADE_PLAN.search(normalized(messages[-1])) or len(directions) > 1:
@@ -289,7 +364,7 @@ def groq_reply(db: DBSession, user_id: UUID, messages: list[str], now: datetime)
                            transaction_date=dates.get(turn.day_ref))
         return extracted_reply(db, draft, messages, ai_online=True)
     report("lookup")
-    if turn.intent in {"market", "forecast", "forecast_comparison", "market_trend"} and turn.product == "unsupported":
+    if turn.intent in MARKET_INTENTS and turn.product == "unsupported":
         return ChatReply(reply=assistant_dialogue.SJC_SCOPE, ai_online=True)
     if turn.intent == "market":
         if assistant_dialogue.TREND.search(normalized(messages[-1])):
@@ -312,6 +387,8 @@ def groq_reply(db: DBSession, user_id: UUID, messages: list[str], now: datetime)
               "farewell": "Hẹn gặp lại bạn!", "goldwise_help": assistant_dialogue.social_answer("Cách sử dụng GoldWise")}
     if turn.intent in social:
         return ChatReply(reply=social[turn.intent], ai_online=True)
+    if user_id is None:
+        return ChatReply(reply="Bạn muốn mình làm rõ hoặc tra cứu thông tin nào?", accepted=False, ai_online=True)
     if turn.intent in {"other", "clarify"} and request:
         return ChatReply(reply=answer_query(db, user_id, request, today), ai_online=True)
     last = normalized(messages[-1])
@@ -349,8 +426,9 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
     if cloud and CLOUD_RESTRICTED.search(normalized(messages[-1])):
         return ChatReply(reply="Mình có thể tra giá SJC và dữ liệu trong tài khoản của bạn.", accepted=False)
     now = datetime.now(VIETNAM)
-    if answer := assistant_dialogue.price_answer(db, messages, now):
-        return ChatReply(reply=answer)
+    if not (cloud and assistant_sources.enabled()):
+        if answer := assistant_dialogue.price_answer(db, messages, now):
+            return ChatReply(reply=answer)
     local = ollama_enabled()
     access = None if cloud else ollama_tunnel.credentials()
     portfolio = local or hosted_portfolio_enabled()
@@ -503,18 +581,28 @@ async def stream_reply(body: StreamInput, user_id: CurrentUser, db: DBSession) -
             try:
                 messages = body.messages
                 resumed_lookup = False
+                answer = None
                 if body.conversation_id is not None:
                     current = chat_history.owned(db, user_id, body.conversation_id)
                     if current["turns"] != body.expected_turns:
                         raise HTTPException(409, "Cuộc trò chuyện vừa thay đổi. Hãy mở lại lịch sử.")
                     if current["turns"] >= chat_history.MAX_TURNS:
                         raise HTTPException(409, "Đã đủ 100 lượt. Hãy tạo cuộc trò chuyện mới.")
-                    if chat_history.lookup_follow_up(messages[-1]):
+                    last = messages[-1]
+                    if (assistant_sources.enabled() and assistant_dialogue.market_follow_up(normalized(last).strip(" ?.!"))
+                            and not contains_private_text(last) and not IDENTIFIERS.search(last)):
+                        state = chat_history.market_state(db, user_id, body.conversation_id, current["turns"])
+                        if state is not None:
+                            follow_up = assistant_dialogue.market_request(last, state)
+                            if reply := assistant_dialogue.market_answer(db, follow_up, datetime.now(VIETNAM)):
+                                answer = ChatReply(reply=reply)
+                    if answer is None and chat_history.lookup_follow_up(messages[-1]):
                         context = chat_history.recent_context(db, user_id, body.conversation_id, current["turns"])
                         if context:
                             messages = [*context, messages[-1]]
                             resumed_lookup = True
-                answer = chat(ChatInput(messages=messages), user_id, db, Response())
+                if answer is None:
+                    answer = chat(ChatInput(messages=messages), user_id, db, Response())
                 if resumed_lookup and (answer.draft is not None or answer.target is not None):
                     answer = ChatReply(reply="Bạn muốn tra cứu giá, dự báo hay dữ liệu tài khoản cho kỳ nào?", accepted=False)
                 if body.conversation_id is not None:

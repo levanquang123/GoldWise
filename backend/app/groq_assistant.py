@@ -67,6 +67,27 @@ class Turn(BaseModel):
     day_ref: str | None
 
 
+class SourceTurn(Turn):
+    intent: Literal["greeting", "thanks", "identity", "portfolio", "profit", "history", "statistics",
+                    "market", "forecast", "forecast_comparison", "market_trend", "small_talk",
+                    "farewell", "goldwise_help", "trade", "clarify", "other", "general", "web"]
+    public_question: str | None
+
+
+SOURCE_PROMPT = """
+Additional routing: general is conversation or stable general knowledge (including informal greetings
+and how-are-you questions). Web is public current facts, weather, business locations or hours, and news.
+Only select market, forecast, forecast_comparison or market_trend for GoldWise SJC price data.
+For a mixed question select the GoldWise read intent and put the separate public search clause in
+public_question. For web or general put the standalone public clause in public_question.
+Copy one complete public clause verbatim from the latest input only, excluding conjunctions and private
+details. Never copy earlier messages, account data or a transaction into that field. Use null if the
+clause is not independently safe, is missing, or the turn is a trade, account-only or internal-only lookup.
+Prefer market with product=unsupported for a price lookup outside HCM. Public business hours, addresses
+and branch directories are web, even for an SJC branch or shop in HCM. Never route a website instruction
+to a transaction or an account lookup. Return only the schema, no answer or prose."""
+
+
 class Unavailable(Exception):
     """A safe provider failure that can fall back to stored-data answers."""
 
@@ -134,38 +155,50 @@ def protect_messages(messages: list[str], today: date) -> tuple[list[str], dict[
     return safe_messages, quantities, dates
 
 
-def classify(key: str, messages: list[str], today: date) -> tuple[Turn, dict[str, Quantity], dict[str, date]]:
+def classify(key: str, messages: list[str], today: date, *,
+             route_sources: bool = False) -> tuple[Turn, dict[str, Quantity], dict[str, date]]:
     safe_messages, quantities, dates = protect_messages(messages, today)
     context = json.dumps(safe_messages, ensure_ascii=False)
     while len(safe_messages) > 1 and len(context.encode()) > 1600:
         messages = messages[1:]
         safe_messages, quantities, dates = protect_messages(messages, today)
         context = json.dumps(safe_messages, ensure_ascii=False)
+    schema = SourceTurn if route_sources else Turn
     payload = {
         "model": MODEL, "reasoning_effort": "low", "max_completion_tokens": 1024, "temperature": 0,
-        "messages": [{"role": "system", "content": PROMPT},
+        "messages": [{"role": "system", "content": PROMPT + (SOURCE_PROMPT if route_sources else "")},
                      {"role": "user", "content": context}],
         "response_format": {"type": "json_schema", "json_schema": {
-            "name": "goldwise_turn", "strict": True, "schema": Turn.model_json_schema(),
+            "name": "goldwise_turn", "strict": True, "schema": schema.model_json_schema(),
         }},
     }
+    try:
+        turn = schema.model_validate_json(complete(key, payload)["content"])
+    except ValueError as error:
+        raise Unavailable(type(error).__name__) from None
+    return turn, quantities, dates
+
+
+def complete(key: str, payload: dict, *, timeout: int = TIMEOUT) -> dict:
     request = Request(URL, data=json.dumps(payload).encode(), headers={
         "Authorization": f"Bearer {key}", "Content-Type": "application/json",
         "User-Agent": "GoldWise/1.1", "Accept": "application/json",
     })
     try:
-        with build_opener(NoRedirect()).open(request, timeout=TIMEOUT) as response:
-            body = response.read(32_769)
-        if len(body) > 32_768:
+        limit = 131_072 if payload.get("tools") else 32_768
+        with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
+            body = response.read(limit + 1)
+        if len(body) > limit:
             raise Unavailable("response too large")
         answer = json.loads(body)
         choice = answer["choices"][0]
         if choice["finish_reason"] != "stop" or choice["message"].get("refusal"):
             raise Unavailable("incomplete response")
-        turn = Turn.model_validate_json(choice["message"]["content"])
+        if not isinstance(choice["message"]["content"], str):
+            raise Unavailable("missing content")
+        return choice["message"]
     except HTTPError as error:
         error.close()
         raise Unavailable(f"HTTP {error.code}") from None
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
         raise Unavailable(type(error).__name__) from None
-    return turn, quantities, dates

@@ -82,13 +82,15 @@ QUOTE_LABEL = re.compile(
     r"(?: hom nay| hien tai| bay gio| luc nay)?$"
 )
 SJC_SCOPE = "GoldWise hiện chỉ hỗ trợ báo giá vàng miếng SJC tại TP.HCM."
+WELLBEING = re.compile(r"(?:(?:ban|goldwise) )?(?:co )?(?:khoe|on)(?: khong| ko| k)?")
+WELLBEING_REPLY = "Mình vẫn ổn, cảm ơn bạn đã hỏi!"
 
 
 def social_answer(message: str) -> str | None:
     question = " ".join(normalized(message).split()).strip(" ?.!")
     replies = (
         (r"(?:xin )?chao(?: ban| tro ly| goldwise)?|h(?:e+l+o+|i)", "Chào bạn!"),
-        (r"(?:ban|goldwise) (?:co )?(?:khoe|on)(?: khong| ko| k)?", "Mình vẫn ổn, cảm ơn bạn đã hỏi!"),
+        (WELLBEING.pattern, WELLBEING_REPLY),
         (r"(?:cam on|thanks)(?: ban)?(?: nhe| nha)?", "Không có gì!"),
         (r"tam biet(?: ban)?|hen gap lai|bye(?: bye)?", "Hẹn gặp lại bạn!"),
         (r".*(?:tim hieu ve vang.*bat dau|cach su dung goldwise|goldwise (?:dung|su dung) the nao).*",
@@ -96,6 +98,14 @@ def social_answer(message: str) -> str | None:
          "Mục Dự báo cho biết giá chốt dự kiến, còn mục Tài sản giúp bạn theo dõi vàng đang giữ."),
     )
     return next((reply for pattern, reply in replies if re.fullmatch(pattern, question)), None)
+
+
+def wellbeing_follow_up(messages: list[str]) -> str | None:
+    if len(messages) >= 2:
+        previous, latest = (normalized(message).strip(" ?.!") for message in messages[-2:])
+        if WELLBEING.fullmatch(previous) and re.fullmatch(r"co|vang|da|uhm?|uk|ok", latest):
+            return WELLBEING_REPLY
+    return None
 
 
 def market_follow_up(message: str) -> bool:
@@ -315,12 +325,18 @@ def market_request(raw: str, previous: MarketRequest | None = None) -> MarketReq
     return None
 
 
-def price_answer(db: Session, messages: list[str], now: datetime) -> str | None:
-    if reply := social_answer(messages[-1]):
-        return reply
+def market_context(messages: list[str]) -> MarketRequest | None:
     request = None
     for message in messages:
         request = market_request(message, request)
+    return request
+
+
+def price_answer(db: Session, messages: list[str], now: datetime) -> str | None:
+    return social_answer(messages[-1]) or market_answer(db, market_context(messages), now)
+
+
+def market_answer(db: Session, request: MarketRequest | None, now: datetime) -> str | None:
     if request is None:
         return None
     if request.unsupported or request.unsupported_product:

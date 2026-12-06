@@ -1,6 +1,7 @@
 import json
 import secrets
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -8,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.chat_privacy import REMOVED
+from backend.app import assistant_dialogue, groq_assistant
 from backend.app.database import create_database_engine, get_session
 from backend.app.main import app
 
@@ -96,3 +98,16 @@ class ChatHistoryIntegration(unittest.TestCase):
         follow_up = send(first, market_chat, 1, "Ở Đà Nẵng thì sao?")["reply"]
         self.assertIn("chỉ hỗ trợ báo giá vàng miếng SJC tại TP.HCM", follow_up["reply"])
         self.assertIsNone(follow_up["draft"])
+
+        old_context = client.post(root, headers=first).json()["id"]
+        with (patch.dict("os.environ", {"GOLDWISE_SOURCE_ROUTER": "1", "GOLDWISE_AI_MODE": "groq"}),
+              patch.object(groq_assistant, "configured_key", return_value=None),
+              patch.object(assistant_dialogue, "trend_answer", return_value="Biến động đã đối chiếu") as trend):
+            self.assertIn("Biến động", send(first, old_context, 0,
+                                          "Giá vàng biến động thế nào trong 5 ngày qua?")["reply"]["reply"])
+            for turn in range(1, 7):
+                self.assertIn("Biến động", send(first, old_context, turn,
+                                              "Còn giá bán ra thì sao?")["reply"]["reply"])
+            self.assertEqual(trend.call_args.args[2:], ("five_days", "sell"))
+            self.assertEqual(send(second, old_context, 7, "Còn 7 ngày thì sao?")["error"]["status"], 404)
+            self.assertEqual(trend.call_count, 7)
