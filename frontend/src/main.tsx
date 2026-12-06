@@ -214,7 +214,7 @@ function AssistantMessage({ text }: { text: string }) {
     part.startsWith('**') && part.endsWith('**') ? <b key={index}>{part.slice(2, -2)}</b> : part)
   const lines = text.split('\n').map(line => line.replace(/^Mô hình Naive · (?=iGold chốt ngày )/, ''))
   const sources = new Map<string, { host: string; number: number }>()
-  const sourceRows = new Map<number, { url: string; number: number }>()
+  const sourceRows = new Set<number>()
   for (let row = 1; row < lines.length; row++) {
     const current = /^\s*Nguồn ([\w.-]+) · (.+?)\s*$/.exec(lines[row])
     if (!current || !lines[row - 1].trimStart().startsWith('- ')) continue
@@ -226,7 +226,7 @@ function AssistantMessage({ text }: { text: string }) {
       if (url.hostname !== host.toLowerCase() || url.username || url.password) continue
       const source = sources.get(url.href) ?? { host, number: sources.size + 1 }
       sources.set(url.href, source)
-      sourceRows.set(row, { url: url.href, number: source.number })
+      sourceRows.add(row)
     } catch {
       continue
     }
@@ -251,18 +251,13 @@ function AssistantMessage({ text }: { text: string }) {
           <td key={column}>{inline(item[column] ?? '')}</td>)}</tr>)}</tbody>
       </table></div>)
     } else {
-      const source = sourceRows.get(row + 1)
-      blocks.push(<div key={row}>{inline(line.replace(/^- /, '• '))}
-        {source && <a className="assistant-citation" href={source.url} target="_blank" rel="noopener noreferrer"
-          aria-label={"Mở nguồn " + source.number}>[{source.number}]</a>}
-      </div>)
+      blocks.push(<div key={row}>{inline(line.replace(/^- /, '• '))}</div>)
     }
   }
   return <div className="assistant-message">{blocks}
-    {sources.size > 0 && <div className="assistant-sources">
-      <span>Nguồn</span>
+    {sources.size > 0 && <div className="assistant-sources" aria-label="Nguồn tham khảo">
       {[...sources].map(([url, source]) => <a key={url} href={url} target="_blank" rel="noopener noreferrer">
-        [{source.number}] {source.host}
+        Mở nguồn{sources.size > 1 ? ` ${source.number}` : ''} · {source.host} <span aria-hidden="true">↗</span>
       </a>)}
     </div>}
   </div>

@@ -98,9 +98,8 @@ button.account-link { background: transparent; color: var(--text); padding: .4re
 .chat-turns li { width: fit-content; max-width: min(90%, 38rem); padding: .6rem .8rem; border-radius: .6rem; background: var(--surface); }
 .chat-turns li.user { justify-self: end; background: var(--gold-soft); }
 .chat-turns strong { display: block; font-size: .85rem; }
-.assistant-citation { margin-inline-start: .3em; font-size: .8em; }
-.assistant-sources { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .6rem; margin-top: .55rem; font-size: .78rem; }
-.assistant-citation, .assistant-sources a { text-decoration: underline; text-underline-offset: .15em; }
+.assistant-sources { display: grid; justify-items: start; gap: .35rem; margin-top: .65rem; padding-top: .55rem; border-top: 1px solid var(--border); }
+.assistant-sources a { padding: .3rem .55rem; border: 1px solid var(--control-border); border-radius: .4rem; font-size: .85rem; text-decoration: underline; text-underline-offset: .15em; }
 #trade-form > .actions { margin-bottom: .8rem; }
 label { display: grid; gap: .3rem; font-weight: 550; }
 input, select { min-width: 0; width: 100%; padding: .55rem .6rem; border: 1px solid var(--control-border); border-radius: .4rem; color: inherit; background: var(--card); font: inherit; }
