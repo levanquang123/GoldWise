@@ -2,7 +2,8 @@
 
 import json
 import re
-from datetime import date, datetime, timezone
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from http.client import HTTPException
 from typing import Literal
@@ -14,8 +15,9 @@ from sqlalchemy.orm import Session
 
 from backend.app import ollama_tunnel
 from backend.app.assistant_queries import answer_query, realized_in_period, vnd
-from backend.app.forecasts import upcoming_forecasts
-from backend.app.market import SJC_PRODUCT, VIETNAM, domestic_status, latest_domestic
+from backend.app.forecasts import forecasts_for_days
+from backend.app.ledger import GRAMS_PER_UNIT
+from backend.app.market import SJC_PRODUCT, VIETNAM, domestic_history, domestic_status, latest_domestic
 from backend.app.tables import products, users
 from backend.app.trade_chat_amounts import normalized, trade_directions
 
@@ -52,11 +54,56 @@ DIRECTIONS = {"both": "", "buy": "mua", "sell": "ban"}
 PRICE_QUESTION = re.compile(r"\b(du bao|gia (?:vang|sjc|mua|ban)|co nen (?:mua|ban)|"
                             r"(?:vang|sjc) (?:hom nay|ngay mai)|(?:hom nay|ngay mai).*bao nhieu tien|"
                             r"(?:mua|ban) (?:vang )?sjc.*(?:bay gio|hien tai).*gia nao)\b")
-PRICE_FOLLOW_UP = re.compile(r"^(?:(?:the |vay )?con )?(hom nay|ngay mai|mai|bay gio)[?!. ]*$")
+FUTURE_TWO = r"ngay (?:kia|mot)|(?:hai|2) ngay nua"
+PRICE_FOLLOW_UP = re.compile(
+    rf"^(?:(?:the |vay )?con )?(hom nay|ngay mai|mai|bay gio|{FUTURE_TWO}|"
+    r"(?:gia )?(?:mua vao|ban ra)|[57] ngay(?: qua)?|tuan (?:nay|truoc)|"
+    r"(?:mot|nua|\d+(?:[,.]\d+)?)\s*(?:luong|chi|gram))(?: thi sao)?[?!. ]*$"
+)
 TRADE_AMOUNT = re.compile(r"\b\d+(?:[,.]\d+)?\s*(chi|luong|gram|trieu|nghin)\b")
 OTHER_PERIOD = re.compile(r"\b(hom qua|hom kia|ngay kia|ngay mot|"
                           r"(?:tuan|thang) (?:toi|sau|truoc))\b|\d{1,2}/\d{1,2}")
 PRIVATE_QUERY = re.compile(r"\b(tai san|danh muc|giao dich|gia von|lich su|lai lo|loi nhuan|da mua|da ban)\b")
+TREND = re.compile(r"\b(bien dong|thay doi|chenh lech|tang|giam|di ngang|so voi|"
+                   r"[57] ngay (?:qua|vua qua|truoc)|tuan (?:nay|truoc)|phan tram)\b|%")
+REGION = re.compile(r"\b(da nang|ha noi|hai phong|can tho|hue|nha trang|quang nam|binh duong|"
+                    r"tp\.?\s*hcm|tphcm|hcm|ho chi minh|sai gon)\b")
+HCM = re.compile(r"tp\.?\s*hcm|tphcm|hcm|ho chi minh|sai gon")
+LOCATION = re.compile(r"\b(?:o|(?<!hien )tai) (?!(?:gia|muc|dau|sao|thoi diem)\b)[a-z]")
+LOCATION_FOLLOW_UP = re.compile(r"^(?:(?:the |vay )?con )?o .+?(?: thi sao)?[?!. ]*$")
+UNSUPPORTED_PRODUCT = re.compile(r"\b(vang nhan|trang suc|pnj|doji|bao tin|xau|vang the gioi)\b")
+QUANTITY = re.compile(r"\b(mot|nua|\d{1,9}(?:[,.]\d{1,6})?)\s*(luong|chi|gram)\b")
+HYPOTHETICAL = re.compile(r"\bneu (?:toi |minh |tui |em )?(mua|ban)\b")
+MARKET_TOPIC = re.compile(r"\b(gia vang|gia sjc|thi truong vang|gia mua vao|gia ban ra|du bao)\b")
+QUOTE_REQUEST = re.compile(r"^(?:(?:cho minh|cho toi|tra|xem) )?(?:(?:gia (?:vang|sjc)|vang sjc|"
+                           r"gia mua vao|gia ban ra)\b.*)?(?:bao nhieu|gia nao|the nao|ra sao|nhu sao)$")
+QUOTE_LABEL = re.compile(
+    r"^(?:(?:cho (?:minh|toi) )?(?:tra|xem) )?gia (?:vang(?: sjc)?|sjc|mua vao|ban ra)"
+    r"(?: hom nay| hien tai| bay gio| luc nay)?$"
+)
+SJC_SCOPE = "GoldWise hiện chỉ hỗ trợ báo giá vàng miếng SJC tại TP.HCM."
+
+
+def social_answer(message: str) -> str | None:
+    question = " ".join(normalized(message).split()).strip(" ?.!")
+    replies = (
+        (r"(?:xin )?chao(?: ban| tro ly| goldwise)?|h(?:e+l+o+|i)", "Chào bạn!"),
+        (r"(?:ban|goldwise) (?:co )?(?:khoe|on)(?: khong| ko| k)?", "Mình vẫn ổn, cảm ơn bạn đã hỏi!"),
+        (r"(?:cam on|thanks)(?: ban)?(?: nhe| nha)?", "Không có gì!"),
+        (r"tam biet(?: ban)?|hen gap lai|bye(?: bye)?", "Hẹn gặp lại bạn!"),
+        (r".*(?:tim hieu ve vang.*bat dau|cach su dung goldwise|goldwise (?:dung|su dung) the nao).*",
+         "Bạn có thể bắt đầu ở mục Thị trường để xem giá SJC và hiểu chênh lệch mua vào, bán ra. "
+         "Mục Dự báo cho biết giá chốt dự kiến, còn mục Tài sản giúp bạn theo dõi vàng đang giữ."),
+    )
+    return next((reply for pattern, reply in replies if re.fullmatch(pattern, question)), None)
+
+
+def market_follow_up(message: str) -> bool:
+    return bool(PRICE_FOLLOW_UP.fullmatch(message) or LOCATION_FOLLOW_UP.fullmatch(message))
+
+
+def sjc_id(db: Session):
+    return db.scalar(select(products.c.id).where(*(products.c[key] == value for key, value in SJC_PRODUCT.items())))
 
 
 def quote_lines(buy: Decimal, sell: Decimal | None, side: str) -> str:
@@ -69,21 +116,31 @@ def quote_lines(buy: Decimal, sell: Decimal | None, side: str) -> str:
     return "\n".join(lines)
 
 
-def current_quote(db: Session, now: datetime, side: str = "both") -> str:
-    product = db.scalar(select(products.c.id).where(*(products.c[key] == value for key, value in SJC_PRODUCT.items())))
+def current_quote(db: Session, now: datetime, side: str = "both",
+                  quantity: tuple[Decimal, str] | None = None) -> str:
+    product = sjc_id(db)
     quote = latest_domestic(db, [product], now).get(product) if product else None
     if quote is None or quote.observed_at is None or domestic_status(quote, now) != "current":
         return "Mình chưa có báo giá SJC TP.HCM đủ mới. Bạn có thể kiểm tra lại ở mục Thị trường."
     updated = quote.observed_at.astimezone(VIETNAM)
-    return (f"**Báo giá vàng miếng SJC tại TP.HCM** · {updated:%H:%M %d/%m/%Y} (giờ Việt Nam)\n"
-            f"{quote_lines(quote.buy_price, quote.sell_price, side)}\nNguồn {quote.source}.")
+    reply = (f"**Báo giá vàng miếng SJC tại TP.HCM** · {updated:%H:%M %d/%m/%Y} (giờ Việt Nam)\n"
+             f"{quote_lines(quote.buy_price, quote.sell_price, side)}\nNguồn {quote.source}.")
+    if quantity is not None:
+        value, unit = quantity
+        price, action = (quote.buy_price, "bán nhận") if side == "buy" else (quote.sell_price, "mua cần")
+        label = {"luong": "lượng", "chi": "chỉ", "gram": "gram"}[unit]
+        total = price * value * GRAMS_PER_UNIT[unit] / GRAMS_PER_UNIT["luong"]
+        reply += (f"\nƯớc tính {action} **{vnd(total)}** cho "
+                  f"{value.normalize():f} {label}, theo báo giá ở trên.")
+    return reply
 
 
-def forecast_lines(db: Session, now: datetime, period: str, side: str) -> list[str]:
+def forecast_lines(db: Session, now: datetime, period: str, side: str, *, compare: bool = False) -> list[str]:
+    today = now.astimezone(VIETNAM).date()
+    offsets = {"today": (0,), "tomorrow": (1,), "day_after_tomorrow": (2,), "both_days": (0, 1)}
+    days = forecasts_for_days(db, now, tuple(today + timedelta(days=offset) for offset in offsets[period]))
     sections = []
-    for index, day in enumerate(upcoming_forecasts(db, now)):
-        if period != "both_days" and index != (1 if period == "tomorrow" else 0):
-            continue
+    for day in days:
         label = f"Dự báo giá chốt SJC TP.HCM ngày {day.target_date:%d/%m/%Y}"
         if day.forecast is None:
             sections.append(f"{label} chưa được phát hành.")
@@ -93,52 +150,197 @@ def forecast_lines(db: Session, now: datetime, period: str, side: str) -> list[s
         sections.append(f"**{label}**\n{quote_lines(row.predicted_price, row.predicted_sell_price, side)}\n"
                         f"Mô hình Naive · iGold chốt ngày {row.base_date:%d/%m/%Y} · "
                         f"Phát hành {issued:%H:%M %d/%m/%Y} (giờ Việt Nam).")
+    if compare:
+        if len(days) != 2 or any(day.forecast is None for day in days):
+            sections.append("Chưa đủ dự báo để so sánh hai ngày.")
+        else:
+            first, last = (day.forecast for day in days)
+            sections.append("**Ngày mai so với hôm nay**\n" + changes(
+                (first.predicted_price, first.predicted_sell_price),
+                (last.predicted_price, last.predicted_sell_price), side))
     return sections
 
 
 REFERENCE_NOTICE = "Dữ liệu chỉ để tham khảo khi bạn cân nhắc mua bán."
 
 
-def price_answer(db: Session, messages: list[str], now: datetime) -> str | None:
-    last = " ".join(normalized(messages[-1]).split())
-    follow_up = PRICE_FOLLOW_UP.fullmatch(last)
-    original = messages[-1]
-    if follow_up:
-        original = next((message for message in reversed(messages[:-1])
-                         if not PRICE_FOLLOW_UP.fullmatch(normalized(message).strip())), original)
-    question = " ".join(normalized(original).split())
-    if not PRICE_QUESTION.search(question) or PRIVATE_QUERY.search(question):
-        return None
-    if TRADE_AMOUNT.search(question) and not re.search(r"\?|\b(bao nhieu|du bao|co nen)\b", question):
-        return None
-    if re.search(r"\b(vang nhan|trang suc|pnj|doji|bao tin|xau|vang the gioi|ha noi)\b", question):
-        return "Mình tra cứu giá vàng miếng SJC tại TP.HCM. Bạn có thể xem các báo giá khác ở mục Thị trường."
-    period = last if follow_up else question
-    if OTHER_PERIOD.search(period):
-        return "Mình có thể tra báo giá SJC hiện tại và dự báo giá chốt hôm nay hoặc ngày mai."
-    tomorrow = bool(re.search(r"\b(ngay mai|mai)\b", period))
-    today = "hom nay" in period
-    forecast_requested = bool(re.search(r"\b(du bao|cuoi ngay|gia chot)\b", question))
-    advice = "co nen" in question
-    dealer_buy = "mua vao" in question
-    dealer_sell = "ban ra" in question
-    actions = trade_directions(original)
-    side = "both"
-    if dealer_buy != dealer_sell:
-        side = "buy" if dealer_buy else "sell"
-    elif len(actions) == 1:
-        side = "sell" if "mua" in actions else "buy"
+def changes(first: tuple, last: tuple, side: str, *, percent: bool = False) -> str:
+    lines = []
+    for key, label, start, end in zip(("buy", "sell"), ("Mua vào", "Bán ra"), first, last):
+        if side not in ("both", key):
+            continue
+        if start is None or end is None:
+            lines.append(f"- {label}: chưa đủ dữ liệu để so sánh.")
+            continue
+        delta = end - start
+        movement = f"tăng {vnd(delta)}/lượng" if delta > 0 else (
+            f"giảm {vnd(-delta)}/lượng" if delta < 0 else "đi ngang")
+        rate = f" ({delta / start * 100:+.2f}%)".replace(".", ",") if percent and start else ""
+        lines.append(f"- {label}: {vnd(start)} → {vnd(end)}/lượng, {movement}{rate}.")
+    return "\n".join(lines)
 
-    sections = []
-    if ((not forecast_requested and (today or not tomorrow))
-            or any(term in last for term in ("hien tai", "bay gio", "luc nay"))):
-        sections.append(current_quote(db, now, side))
-    if tomorrow or forecast_requested:
-        selected = "both_days" if today and tomorrow and forecast_requested else "tomorrow" if tomorrow else "today"
-        sections.extend(forecast_lines(db, now, selected, side))
-    if tomorrow or forecast_requested or advice:
-        sections.append(REFERENCE_NOTICE)
-    return "\n\n".join(sections)
+
+def trend_answer(db: Session, now: datetime, period: str, side: str, *, live: bool = False) -> str:
+    today = now.astimezone(VIETNAM).date()
+    monday = today - timedelta(days=today.weekday())
+    yesterday = today - timedelta(days=1)
+    start, end = {
+        "this_week": (monday, yesterday),
+        "last_week": (monday - timedelta(days=7), monday - timedelta(days=1)),
+        "seven_days": (today - timedelta(days=7), yesterday),
+        "five_days": (today - timedelta(days=5), yesterday),
+    }[period]
+    if start >= end and not live:
+        return "Tuần này chưa có đủ hai ngày đã kết thúc để so sánh giá chốt iGold."
+    product = sjc_id(db)
+    rows = domestic_history(db, product, start, end, 7, available_by=now) if product else []
+    by_date = {row.business_date: row for row in rows}
+    first, last = by_date.get(start), by_date.get(end)
+    if live:
+        last = latest_domestic(db, [product], now).get(product) if product else None
+        if last is not None and domestic_status(last, now) != "current":
+            last = None
+    heading = f"**Biến động vàng miếng SJC TP.HCM · {start:%d/%m/%Y}–{(today if live else end):%d/%m/%Y}**"
+    source = "Nguồn giá chốt iGold. " + ("Báo giá gần nhất từ sjc.com.vn. " if live else "")
+    missing = []
+    if first is None:
+        missing.append(f"giá chốt đầu kỳ {start:%d/%m/%Y}")
+    if last is None:
+        missing.append("báo giá hiện tại đủ mới" if live else f"giá chốt cuối kỳ {end:%d/%m/%Y}")
+    if missing:
+        observed = ", ".join(f"{day:%d/%m}" for day in sorted(by_date)) or "không có"
+        body = f"Chưa đủ dữ liệu để tính chênh lệch. Thiếu {' và '.join(missing)}. Ngày có giá chốt: {observed}."
+    else:
+        body = changes((first.buy_price, first.sell_price), (last.buy_price, last.sell_price), side, percent=True)
+        if live:
+            updated = last.observed_at.astimezone(VIETNAM)
+            body += f"\nMốc báo giá gần nhất {updated:%H:%M %d/%m/%Y} (giờ Việt Nam)."
+        body += f"\nCó {len(by_date)} ngày có giá chốt trong khoảng đã chọn."
+    return "\n".join((heading, body, source + REFERENCE_NOTICE))
+
+
+@dataclass(frozen=True)
+class MarketRequest:
+    intent: str
+    period: str = "today"
+    side: str = "both"
+    unsupported: bool = False
+    compare: bool = False
+    live: bool = False
+    quantity: tuple[Decimal, str] | None = None
+    unsupported_product: bool = False
+
+
+def market_request(raw: str, previous: MarketRequest | None = None) -> MarketRequest | None:
+    question = " ".join(normalized(raw).split()).strip(" ?.!")
+    if PRIVATE_QUERY.search(question):
+        return None
+    region = REGION.search(question)
+    unsupported = any(not HCM.fullmatch(match[0]) for match in REGION.finditer(question))
+    if region is None and LOCATION.search(question):
+        unsupported = True
+    unsupported_product = bool(UNSUPPORTED_PRODUCT.search(question))
+    quantity = None
+    if amount := QUANTITY.search(question):
+        value = Decimal({"mot": "1", "nua": "0.5"}.get(amount[1], amount[1].replace(",", ".")))
+        quantity = (value, amount[2]) if value > 0 else None
+    dealer_buy, dealer_sell = "mua vao" in question, "ban ra" in question
+    side = "buy" if dealer_buy else "sell" if dealer_sell else "both"
+    if dealer_buy and dealer_sell:
+        side = "both"
+    if not (dealer_buy or dealer_sell):
+        actions = trade_directions(raw)
+        if len(actions) == 1:
+            side = "sell" if "mua" in actions else "buy"
+    two_days = re.search(rf"\b(?:{FUTURE_TWO})\b", question)
+    tomorrow = re.search(r"\b(ngay mai|mai)\b", question)
+    today = "hom nay" in question
+    period = ("day_after_tomorrow" if two_days else "both_days" if tomorrow and today else
+              "tomorrow" if tomorrow else "today" if today else None)
+    window = next((name for phrase, name in (("7 ngay", "seven_days"), ("5 ngay", "five_days"),
+                  ("tuan nay", "this_week"), ("tuan truoc", "last_week"))
+                   if re.search(rf"\b{phrase}\b", question)), None)
+
+    if previous and market_follow_up(question):
+        if LOCATION_FOLLOW_UP.fullmatch(question):
+            return replace(previous, unsupported=unsupported if region else True)
+        if quantity:
+            if previous.intent in ("quote", "estimate") and previous.side in ("buy", "sell"):
+                return replace(previous, intent="estimate", quantity=quantity)
+            return replace(previous, intent="clarify_quantity")
+        if window:
+            return replace(previous, intent="trend", period=window, compare=False, live=False, quantity=None)
+        if period:
+            return replace(previous, intent="forecast" if period != "today" or previous.intent == "forecast" else "quote",
+                           period=period, compare=False, quantity=None)
+        if dealer_buy or dealer_sell:
+            return replace(previous, side=side)
+        if question.endswith("bay gio"):
+            return replace(previous, intent="quote", period="today", quantity=None)
+
+    if (hypothetical := HYPOTHETICAL.search(question)) and (quantity or "bao nhieu" in question):
+        if len(trade_directions(raw)) > 1:
+            return MarketRequest("clarify_quantity")
+        return MarketRequest("estimate" if quantity else "clarify_quantity",
+                             side="sell" if hypothetical[1] == "mua" else "buy",
+                             unsupported=unsupported, quantity=quantity, unsupported_product=unsupported_product)
+    if TRADE_AMOUNT.search(question) and "?" not in raw and not re.search(r"\b(bao nhieu|du bao|co nen)\b", question):
+        return None
+    market = (MARKET_TOPIC.search(question) or PRICE_QUESTION.search(question)
+              or (previous and (question.startswith("so voi ") or window and TREND.search(question))))
+    if not market:
+        return None
+    if unsupported_product:
+        return MarketRequest("quote", unsupported=unsupported, unsupported_product=True)
+    comparison = bool(re.search(r"\b(so sanh|so voi|tang|giam|chenh lech)\b", question))
+    if period in ("tomorrow", "day_after_tomorrow", "both_days") or re.search(r"\b(du bao|cuoi ngay)\b", question):
+        if period != "day_after_tomorrow" and OTHER_PERIOD.search(question):
+            return MarketRequest("clarify_forecast", unsupported=unsupported)
+        if period == "tomorrow" and comparison and today:
+            period = "both_days"
+        return MarketRequest("forecast", period or "today", side, unsupported,
+                             compare=bool(comparison and period == "both_days"))
+    if TREND.search(question):
+        if not window and (re.search(r"\b\d+ ngay\b", question) or OTHER_PERIOD.search(question)):
+            return MarketRequest("clarify_window", unsupported=unsupported)
+        return MarketRequest("trend", window or "five_days", side, unsupported,
+                             live="ngay truoc" in question or "hien tai" in question)
+    if re.search(r"\b(on|co nen|tot (?:khong|ko|de mua)|nen mua|nen ban)\b", question):
+        return MarketRequest("clarify", unsupported=unsupported)
+    if OTHER_PERIOD.search(question):
+        return MarketRequest("clarify", unsupported=unsupported)
+    if (QUOTE_REQUEST.fullmatch(question) or QUOTE_LABEL.fullmatch(question) or unsupported
+            or re.fullmatch(r"so sanh gia mua vao va ban ra", question)):
+        return MarketRequest("quote", side=side, unsupported=unsupported)
+    return None
+
+
+def price_answer(db: Session, messages: list[str], now: datetime) -> str | None:
+    if reply := social_answer(messages[-1]):
+        return reply
+    request = None
+    for message in messages:
+        request = market_request(message, request)
+    if request is None:
+        return None
+    if request.unsupported or request.unsupported_product:
+        return SJC_SCOPE
+    if request.intent == "clarify":
+        return "Bạn muốn xem giá SJC hiện tại hay xem giá đã tăng giảm thế nào trong vài ngày qua?"
+    if request.intent == "clarify_quantity":
+        return "Bạn muốn tính số tiền khi mua hay bán, và với bao nhiêu vàng miếng SJC?"
+    if request.intent == "clarify_window":
+        return "Bạn muốn so sánh giá trong 5 ngày, 7 ngày hay tuần này?"
+    if request.intent == "clarify_forecast":
+        return "Bạn muốn xem dự báo cho hôm nay, ngày mai hay ngày mốt?"
+    if request.intent == "trend":
+        return trend_answer(db, now, request.period, request.side, live=request.live)
+    if request.intent == "forecast":
+        return "\n\n".join((*forecast_lines(db, now, request.period, request.side, compare=request.compare),
+                           REFERENCE_NOTICE))
+    if request.intent == "estimate":
+        return current_quote(db, now, request.side, request.quantity)
+    return current_quote(db, now, request.side)
 
 
 def normalize_intent(intent: Dialogue, message: str) -> Dialogue:

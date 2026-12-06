@@ -356,9 +356,7 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
     setRetry(undefined)
     const greeting = message.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[!.?]+$/, '').trim()
     if (!accountId && !aiOnline && /^(?:(?:xin )?chao(?: ban| tro ly| goldwise)?|hello|hi)$/.test(greeting)) {
-      const text = provider === 'prices' ? 'Chào bạn! Bạn muốn xem giá vàng SJC hiện tại hay dự báo ngày mai?'
-        : 'Chào bạn! Bạn muốn xem giá vàng, tài sản hay ghi một giao dịch?'
-      setTurns(previous => [...previous, { role: 'assistant', text }])
+      setTurns(previous => [...previous, { role: 'assistant', text: 'Chào bạn!' }])
       return
     }
     const controller = new AbortController()
@@ -597,8 +595,8 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
         <ol ref={conversation} className="chat-turns" tabIndex={0} aria-label="Cuộc trò chuyện" aria-live="polite">
           <li className="assistant"><strong>Trợ lý GoldWise</strong> {provider === 'gemini'
             ? 'Bạn đã mua hay bán vàng? Hãy kể về một giao dịch bạn muốn ghi.'
-            : provider === 'prices' ? 'Hỏi giá vàng SJC TP.HCM hiện tại hoặc dự báo giá chốt hôm nay và ngày mai.'
-              : 'Tra giá vàng SJC, dự báo hôm nay và ngày mai, xem tài sản hoặc ghi giao dịch.'}</li>
+            : provider === 'prices' ? 'Hỏi giá vàng SJC TP.HCM, biến động gần đây hoặc dự báo đến ngày mốt.'
+              : 'Tra giá vàng SJC, xem biến động và dự báo, hỏi về tài sản hoặc ghi giao dịch.'}</li>
           {turns.map((turn, index) => <li key={index} className={turn.role}>
             <strong>{turn.role === 'user' ? 'Bạn' : 'GoldWise'}</strong>
             {turn.role === 'user' ? turn.text : <AssistantMessage text={turn.text} />}

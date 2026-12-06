@@ -148,3 +148,17 @@ class GroqRoutingTests(unittest.TestCase):
         self.assertIn("tham khảo", result.reply)
         forecast.assert_called_once()
         self.assertEqual(forecast.call_args.args[2:], ("tomorrow", "sell"))
+
+    def test_structured_market_intents_route_to_verified_data(self):
+        with patch.object(assistant_dialogue, "forecast_lines", return_value=["Dự báo đã phát hành"]) as forecast:
+            self.cloud.return_value = (turn("forecast", period="day_after_tomorrow"), {}, {})
+            self.assertIn("Dự báo đã phát hành", self.chat("Cho xin mức chốt T+2").reply)
+            self.assertEqual(forecast.call_args.args[2:], ("day_after_tomorrow", "sell"))
+        with patch.object(assistant_dialogue, "trend_answer", return_value="Biến động từ dữ liệu iGold") as trend:
+            self.cloud.return_value = (turn("market_trend", period="seven_days"), {}, {})
+            self.assertIn("iGold", self.chat("Cho xin nhịp thị trường kim loại quý mới rồi").reply)
+            self.assertEqual(trend.call_args.args[2:], ("seven_days", "sell"))
+        with patch.object(assistant_dialogue, "current_quote") as quote:
+            self.cloud.return_value = (turn("market", product="unsupported"), {}, {})
+            self.assertEqual(self.chat("SJC ngoài ĐN giá nhiu nhỉ").reply, assistant_dialogue.SJC_SCOPE)
+            quote.assert_not_called()

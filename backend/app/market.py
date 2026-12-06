@@ -129,10 +129,20 @@ def market_history(
         raise HTTPException(404, "Không tìm thấy sản phẩm.")
     if date_from and date_to and date_from > date_to:
         raise HTTPException(422, "Khoảng ngày không hợp lệ.")
+    return domestic_history(db, product_id, date_from, date_to, limit)
+
+
+def domestic_history(
+    db: Session, product_id: UUID, date_from: date | None, date_to: date | None,
+    limit: int, *, available_by: datetime | None = None,
+) -> list[DomesticQuote]:
     query = select(market_prices).where(market_prices.c.product_id == product_id, market_prices.c.source == IGOLD)
     if date_from is not None:
         query = query.where(market_prices.c.business_date >= date_from)
     if date_to is not None:
         query = query.where(market_prices.c.business_date <= date_to)
+    if available_by is not None:
+        query = query.where(market_prices.c.available_at <= available_by)
+        query = query.distinct(market_prices.c.business_date)
     query = query.order_by(market_prices.c.business_date.desc(), market_prices.c.id.desc()).limit(limit)
     return [DomesticQuote.model_validate(dict(row)) for row in db.execute(query).mappings()]

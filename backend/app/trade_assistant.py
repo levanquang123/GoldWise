@@ -239,7 +239,7 @@ def price_chat(body: ChatInput, db: DBSession, response: Response) -> ChatReply:
     response.headers["Cache-Control"] = "no-store"
     if answer := assistant_dialogue.price_answer(db, body.messages, datetime.now(VIETNAM)):
         return ChatReply(reply=answer)
-    return ChatReply(reply="Bạn có thể hỏi giá vàng miếng SJC TP.HCM hiện tại hoặc dự báo giá chốt hôm nay và ngày mai.",
+    return ChatReply(reply="Bạn có thể hỏi giá vàng miếng SJC TP.HCM, biến động gần đây hoặc dự báo giá chốt đến ngày mốt.",
                      accepted=False)
 
 
@@ -289,12 +289,29 @@ def groq_reply(db: DBSession, user_id: UUID, messages: list[str], now: datetime)
                            transaction_date=dates.get(turn.day_ref))
         return extracted_reply(db, draft, messages, ai_online=True)
     report("lookup")
+    if turn.intent in {"market", "forecast", "forecast_comparison", "market_trend"} and turn.product == "unsupported":
+        return ChatReply(reply=assistant_dialogue.SJC_SCOPE, ai_online=True)
     if turn.intent == "market":
+        if assistant_dialogue.TREND.search(normalized(messages[-1])):
+            return ChatReply(reply="Bạn muốn so sánh giá SJC trong khoảng thời gian nào?", ai_online=True)
         return ChatReply(reply=assistant_dialogue.current_quote(db, now, turn.direction), ai_online=True)
-    if turn.intent == "forecast":
-        period = turn.period if turn.period in {"today", "tomorrow", "both_days"} else "today"
-        reply = assistant_dialogue.forecast_lines(db, now, period, turn.direction)
+    if turn.intent in {"forecast", "forecast_comparison"}:
+        if turn.intent == "forecast_comparison":
+            reply = assistant_dialogue.forecast_lines(db, now, "both_days", turn.direction, compare=True)
+        elif turn.period not in {"today", "tomorrow", "day_after_tomorrow", "both_days"}:
+            return ChatReply(reply="Bạn muốn xem dự báo cho hôm nay, ngày mai hay ngày mốt?", ai_online=True)
+        else:
+            reply = assistant_dialogue.forecast_lines(db, now, turn.period, turn.direction)
         return ChatReply(reply="\n\n".join((*reply, assistant_dialogue.REFERENCE_NOTICE)), ai_online=True)
+    if turn.intent == "market_trend":
+        reply = ("Bạn muốn so sánh giá trong 5 ngày, 7 ngày hay tuần này?"
+                 if turn.period not in {"five_days", "seven_days", "this_week", "last_week"}
+                 else assistant_dialogue.trend_answer(db, now, turn.period, turn.direction))
+        return ChatReply(reply=reply, ai_online=True)
+    social = {"small_talk": "Mình vẫn ổn, cảm ơn bạn đã hỏi!",
+              "farewell": "Hẹn gặp lại bạn!", "goldwise_help": assistant_dialogue.social_answer("Cách sử dụng GoldWise")}
+    if turn.intent in social:
+        return ChatReply(reply=social[turn.intent], ai_online=True)
     if turn.intent in {"other", "clarify"} and request:
         return ChatReply(reply=answer_query(db, user_id, request, today), ai_online=True)
     last = normalized(messages[-1])

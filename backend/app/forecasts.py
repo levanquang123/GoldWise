@@ -105,12 +105,15 @@ def history(db: Session, now: datetime, limit: int, *, active_only: bool = False
     ]
 
 
-def upcoming_forecasts(db: Session, now: datetime) -> list[ForecastDay]:
-    today = now.astimezone(VIETNAM).date()
-    days = (today, today + timedelta(days=1))
+def forecasts_for_days(db: Session, now: datetime, days: tuple[date, ...]) -> list[ForecastDay]:
     rows = history(db, now, len(days), primary_only=True, latest_for_days=days)
     by_day = {row.target_date: row for row in rows}
     return [ForecastDay(target_date=day, forecast=by_day.get(day)) for day in days]
+
+
+def upcoming_forecasts(db: Session, now: datetime) -> list[ForecastDay]:
+    today = now.astimezone(VIETNAM).date()
+    return forecasts_for_days(db, now, (today, today + timedelta(days=1)))
 
 
 @router.get("/forecasts/upcoming")

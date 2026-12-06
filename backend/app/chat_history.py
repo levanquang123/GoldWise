@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 
-from backend.app.assistant_dialogue import PRICE_FOLLOW_UP, PRICE_QUESTION
+from backend.app.assistant_dialogue import market_follow_up, market_request
 from backend.app.assistant_queries import FOLLOW_UP, PERIOD, explicit_intent
 from backend.app.auth import CurrentUser
 from backend.app.chat_privacy import REMOVED, contains_private_text
@@ -121,12 +121,12 @@ def remove_all(user_id: CurrentUser, db: DBSession):
 
 def lookup_question(message: str) -> bool:
     question = normalized(message)
-    return bool(explicit_intent(question) or PRICE_QUESTION.search(question))
+    return bool(explicit_intent(question) or market_request(message))
 
 
 def lookup_follow_up(message: str) -> bool:
     question = normalized(message).strip(" ?.!")
-    return bool(PRICE_FOLLOW_UP.fullmatch(question) or PERIOD.fullmatch(question)
+    return bool(market_follow_up(question) or PERIOD.fullmatch(question)
                 or (FOLLOW_UP.match(question) and (PERIOD.search(question) or len(question) < 32)))
 
 

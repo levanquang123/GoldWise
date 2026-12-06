@@ -90,3 +90,9 @@ class ChatHistoryIntegration(unittest.TestCase):
         self.assertEqual(client.delete(root, headers=first).status_code, 204)
         self.assertEqual(client.get(root, headers=first).json(), [])
         self.assertEqual([row["id"] for row in client.get(root, headers=second).json()], [second_created])
+
+        market_chat = client.post(root, headers=first).json()["id"]
+        self.assertIsNone(send(first, market_chat, 0, "Giá vàng hôm nay bao nhiêu?")["reply"]["draft"])
+        follow_up = send(first, market_chat, 1, "Ở Đà Nẵng thì sao?")["reply"]
+        self.assertIn("chỉ hỗ trợ báo giá vàng miếng SJC tại TP.HCM", follow_up["reply"])
+        self.assertIsNone(follow_up["draft"])
