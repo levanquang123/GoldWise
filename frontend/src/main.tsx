@@ -213,9 +213,28 @@ function AssistantMessage({ text }: { text: string }) {
   const inline = (line: string) => line.split(/(\*\*[^*]+\*\*)/).map((part, index) =>
     part.startsWith('**') && part.endsWith('**') ? <b key={index}>{part.slice(2, -2)}</b> : part)
   const lines = text.split('\n').map(line => line.replace(/^Mô hình Naive · (?=iGold chốt ngày )/, ''))
+  const sources = new Map<string, { host: string; number: number }>()
+  const sourceRows = new Map<number, { url: string; number: number }>()
+  for (let row = 1; row < lines.length; row++) {
+    const current = /^\s*Nguồn ([\w.-]+) · (.+?)\s*$/.exec(lines[row])
+    if (!current || !lines[row - 1].trimStart().startsWith('- ')) continue
+    const [, host, content] = current
+    const link = /^\[https?:\/\/[^\]]+\]\((https?:\/\/\S+)\)$/.exec(content)?.[1] ?? content
+    if (!/^https?:\/\/[^\s<>]+$/i.test(link)) continue
+    try {
+      const url = new URL(link)
+      if (url.hostname !== host.toLowerCase() || url.username || url.password) continue
+      const source = sources.get(url.href) ?? { host, number: sources.size + 1 }
+      sources.set(url.href, source)
+      sourceRows.set(row, { url: url.href, number: source.number })
+    } catch {
+      continue
+    }
+  }
   const cells = (row: string) => row.trim().slice(1, -1).split('|').map(value => value.trim())
   const blocks = []
   for (let row = 0; row < lines.length; row++) {
+    if (sourceRows.has(row)) continue
     const line = lines[row].trim()
     if (line.startsWith('|') && line.endsWith('|') && /^\|(?:\s*:?-{3,}:?\s*\|)+$/.test(lines[row + 1]?.trim() ?? '')) {
       const header = cells(line)
@@ -232,10 +251,21 @@ function AssistantMessage({ text }: { text: string }) {
           <td key={column}>{inline(item[column] ?? '')}</td>)}</tr>)}</tbody>
       </table></div>)
     } else {
-      blocks.push(<div key={row}>{inline(line.replace(/^- /, '• '))}</div>)
+      const source = sourceRows.get(row + 1)
+      blocks.push(<div key={row}>{inline(line.replace(/^- /, '• '))}
+        {source && <a className="assistant-citation" href={source.url} target="_blank" rel="noopener noreferrer"
+          aria-label={"Mở nguồn " + source.number}>[{source.number}]</a>}
+      </div>)
     }
   }
-  return <div className="assistant-message">{blocks}</div>
+  return <div className="assistant-message">{blocks}
+    {sources.size > 0 && <div className="assistant-sources">
+      <span>Nguồn</span>
+      {[...sources].map(([url, source]) => <a key={url} href={url} target="_blank" rel="noopener noreferrer">
+        [{source.number}] {source.host}
+      </a>)}
+    </div>}
+  </div>
 }
 
 type ChatTurn = { role: 'user' | 'assistant'; text: string }
