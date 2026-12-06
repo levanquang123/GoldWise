@@ -16,6 +16,7 @@ from backend.app.trade_chat_amounts import normalized
 READ_INTENTS = frozenset({"market", "forecast", "forecast_comparison", "market_trend",
                           "identity", "portfolio", "profit", "history", "statistics"})
 PUBLIC_FAILURE = "Mình chưa tra cứu được thông tin công khai từ nguồn có thể kiểm chứng."
+MAX_WEB_ITEMS = 6
 GENERAL_FAILURE = "Mình chưa trả lời được câu hỏi này. Bạn thử lại sau nhé."
 SIGN_IN = "Bạn cần đăng nhập để xem dữ liệu tài khoản hoặc ghi giao dịch."
 CLAUSE = re.compile(r"[,;!?]\s*|\s+(?:và|va|đồng thời|dong thoi)\s+", re.IGNORECASE)
@@ -77,10 +78,20 @@ def provider_message(key: str, question: str, now: datetime, *, web: bool) -> di
     if web:
         prompt += (
             f" Today in Vietnam is {now:%Y-%m-%d}. Use public sources, preferably official."
-            " Return a JSON array of up to three objects with keys text and url. Each text is one concise"
-            " verified claim with date/time where relevant, and url is the exact supporting source URL."
+            ' Return a JSON object with keys "items" and "list_complete".'
+            f' "items" contains up to {MAX_WEB_ITEMS} objects with keys text and url.'
+            " For an organization's locations, open its official store directory before considering"
+            " map listings or third-party pages. Include only places that belong to the requested organization"
+            " and match the requested business type and area."
+            " For a directory or list request, include multiple distinct"
+            " entries when verified. Use one entry per item, including its name and full address if relevant."
+            " Several entries may cite the same page. Avoid repeated entries and generic background facts."
+            ' Set "list_complete" to true only if the source confirms the list is exhaustive and you included'
+            ' all matches, false for a partial list, or null for questions that do not ask for a list.'
+            " Each text is concise, with a date/time where relevant. Copy the exact supporting URL returned"
+            " by a tool, preserving the full query string. Never construct a new URL from a result ID."
             " Put hyperlinks only in url, not in text."
-            " Use [] if evidence is insufficient. Never guess business locations, hours, or links."
+            ' Use an empty "items" array if evidence is insufficient. Never guess business locations, hours, or links.'
         )
         # GPT-OSS rejects citation_options but returns sources in executed_tools.
         payload.update(tools=[{"type": "browser_search"}], tool_choice="required")
@@ -127,6 +138,8 @@ def web_reply(message: dict) -> str:
         claims = json.loads(re.sub(r"^(?:\x60{3}json\s*)|(?:\s*\x60{3})$", "", message["content"].strip()))
     except (KeyError, ValueError):
         return PUBLIC_FAILURE
+    completeness = claims.get("list_complete") if isinstance(claims, dict) else None
+    claims = claims.get("items") if isinstance(claims, dict) else claims
     if not isinstance(claims, list):
         return PUBLIC_FAILURE
     tools = message.get("executed_tools")
@@ -134,7 +147,10 @@ def web_reply(message: dict) -> str:
                for tool in tools if isinstance(tool, dict)] if isinstance(tools, list) else []
     evidence = evidence_urls(outputs) | evidence_urls(message.get("annotations"))
     lines = []
-    for claim in claims[:3]:
+    seen = set()
+    for claim in claims:
+        if len(lines) == MAX_WEB_ITEMS:
+            break
         if not isinstance(claim, dict):
             continue
         url, statement = claim.get("url"), claim.get("text")
@@ -144,9 +160,13 @@ def web_reply(message: dict) -> str:
                 host + match[0][len(url):] if match[0].rstrip(".,;!?)]") == url else match[0]
             ), statement)
             statement = " ".join(statement.split())
+            key = normalized(statement.rstrip("."))
             if (statement and not contains_private_text(re.sub(r"\bđịa chỉ\b", "", statement, flags=re.I))
-                    and not UNTRUSTED_DIRECTIVE.search(normalized(statement))):
+                    and not UNTRUSTED_DIRECTIVE.search(key) and key not in seen):
+                seen.add(key)
                 lines.append(f"- {statement[:450]}\n  Nguồn {host} · {url}")
+    if lines and (completeness is False or completeness is True and len(lines) < len(claims)):
+        lines.append("Danh sách có thể chưa đầy đủ. Bạn có thể mở nguồn để xem thêm.")
     return "\n".join(lines) or PUBLIC_FAILURE
 
 

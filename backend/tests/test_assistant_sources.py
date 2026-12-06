@@ -102,6 +102,19 @@ class SourceRouterTests(unittest.TestCase):
         self.provider.side_effect = groq.Unavailable("TimeoutError")
         self.assertEqual(self.chat(question).reply, sources.PUBLIC_FAILURE)
 
+    def test_directory_returns_distinct_verified_entries_from_one_source(self):
+        entries = [{"text": f"Cửa hàng {index} · {index} phố Ví Dụ", "url": URL} for index in range(1, 5)]
+        message = evidence("unused")
+        message["content"] = json.dumps({
+            "items": [entries[0], entries[0], *entries[1:], {"text": "Không rõ nguồn", "url": "https://wrong.example/"}],
+            "list_complete": False,
+        })
+        reply = sources.web_reply(message)
+        self.assertEqual(reply.count("\n  Nguồn "), 4)
+        self.assertIn("Cửa hàng 4", reply)
+        self.assertIn("Danh sách có thể chưa đầy đủ", reply)
+        self.assertNotIn("Không rõ nguồn", reply)
+
     def test_hybrid_sends_only_public_clause_and_preserves_each_available_source(self):
         public = "tin tức vàng thế giới thế nào"
         request = f"Tôi đang lời bao nhiêu và {public}?"
