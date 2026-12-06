@@ -312,7 +312,13 @@ def groq_reply(db: DBSession, user_id: UUID | None, messages: list[str], now: da
                                                       today=today)
             if question is not None and chat_history.safe_text(question, name) != question:
                 question = None
-            if not mixed:
+            # The classifier can inherit a prior hybrid route even when the entire new turn is public.
+            standalone = question == " ".join(messages[-1].split()).strip(" .?!")
+            if mixed and standalone:
+                market = assistant_dialogue.market_request(messages[-1])
+                if market is not None and not (market.unsupported or market.unsupported_product):
+                    return ChatReply(reply=assistant_dialogue.market_answer(db, market, now), ai_online=True)
+            if not mixed or standalone:
                 reply = assistant_sources.answer(key, question, now, web=not general)
                 if general and (reply.endswith("?") or reply == assistant_sources.GENERAL_FAILURE):
                     reply = assistant_dialogue.social_answer(messages[-1]) or reply

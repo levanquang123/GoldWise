@@ -143,3 +143,13 @@ class SourceRouterTests(unittest.TestCase):
             body = trade_assistant.ChatInput(messages=["Giá vàng hôm nay bao nhiêu?"])
             self.assertEqual(trade_assistant.price_chat(body, self.db, Response()).reply, "quote")
         self.assertFalse(self.chat("Thời tiết cuối tuần?").ai_online)
+
+    def test_standalone_public_question_does_not_inherit_hybrid_data_read(self):
+        question = "SJC có chi nhánh nào ở TP.HCM?"
+        self.classify.return_value = classification("market", question)
+        self.provider.return_value = evidence("Danh sách cửa hàng SJC.")
+        with patch.object(assistant_dialogue, "current_quote") as quote:
+            result = self.chat("Giá SJC hôm nay và trang web chính thức của SJC là gì?", question)
+        self.assertIn(URL, result.reply)
+        self.assertNotIn("Dữ liệu GoldWise", result.reply)
+        quote.assert_not_called()
