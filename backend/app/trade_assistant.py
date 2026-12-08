@@ -326,9 +326,14 @@ def groq_reply(db: DBSession, user_id: UUID | None, messages: list[str], now: da
                 if not general:
                     result._history_reply = assistant_sources.without_source_urls(reply)
                 return result
+            if not question:
+                if turn.intent in MARKET_INTENTS and turn.product != "unsupported":
+                    if reply := assistant_dialogue.price_answer(db, messages, now):
+                        return ChatReply(reply=reply, ai_online=True)
+                return groq_data_reply(db, user_id, messages, now, turn, quantities, dates, request)
             try:
-                remaining = [part for part in assistant_sources.CLAUSE.split(messages[-1])
-                             if question and part.strip(" .?!") and " ".join(part.split()).strip(" .?!") != question]
+                remaining = [part for part in assistant_sources.public_parts(messages[-1])
+                             if part.strip(" .?!") and " ".join(part.split()).strip(" .?!") != question]
                 reply = (assistant_dialogue.market_answer(
                     db, assistant_dialogue.market_request(" và ".join(remaining)), now)
                     if remaining and turn.intent in MARKET_INTENTS and turn.product != "unsupported"
@@ -338,6 +343,11 @@ def groq_reply(db: DBSession, user_id: UUID | None, messages: list[str], now: da
             except SQLAlchemyError:
                 db.rollback()
                 internal = ChatReply(reply="Mình chưa đọc được dữ liệu GoldWise cho phần này.")
+            if not assistant_sources.web_enabled():
+                return internal.model_copy(update={
+                    "reply": f"{internal.reply}\n\n{assistant_sources.WEB_DISABLED}",
+                    "ai_online": True,
+                })
             report("inference")
             public = assistant_sources.answer(key, question, now, web=True)
             heading = f"**Dữ liệu GoldWise**\n{internal.reply}\n\n**Thông tin trên web**\n"
@@ -352,8 +362,14 @@ def groq_reply(db: DBSession, user_id: UUID | None, messages: list[str], now: da
 
 def groq_data_reply(db, user_id, messages, now, turn, quantities, dates, request) -> ChatReply:
     today = now.date()
-    if user_id is None and turn.intent in {"identity", "history", "portfolio", "profit", "statistics", "trade"}:
+    if user_id is None and turn.intent in {"identity", "history", "portfolio", "portfolio_scenario", "profit",
+                                          "statistics", "trade"}:
         return ChatReply(reply=assistant_sources.SIGN_IN, accepted=False, ai_online=True)
+    if turn.intent == "portfolio_scenario":
+        intent = assistant_dialogue.Dialogue(intent="portfolio", period="all", direction="both")
+        baseline = assistant_dialogue.answer(db, user_id, intent, today)
+        return ChatReply(reply="GoldWise chưa có mô hình quy đổi biến động giá vàng thế giới thành biến động "
+                         "giá SJC để tính tác động của giả định này.\n\n" + baseline, ai_online=True)
     if (request and turn.intent in {"history", "portfolio", "profit", "statistics"}
             and any(DAY.search(part) or MONTH.search(part) for part in request[1])):
         return ChatReply(reply=answer_query(db, user_id, request, today), ai_online=True)

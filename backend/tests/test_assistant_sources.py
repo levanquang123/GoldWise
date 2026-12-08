@@ -42,7 +42,9 @@ class SourceRouterTests(unittest.TestCase):
         return trade_assistant.groq_reply(self.db, owner, list(messages), NOW)
 
     def test_general_vietnamese_invokes_model_without_web(self):
-        for question in ("Alo", "Khỏe ko?", "Một ounce vàng là gì?", "1 lượng vàng bằng bao nhiêu gram?"):
+        for question in ("Alo", "Khỏe ko?", "Một ounce vàng là gì?", "1 lượng vàng bằng bao nhiêu gram?",
+                         "Lạm phát là gì?", "Tại sao USD tăng thì giá vàng thường biến động?",
+                         "Giải thích lãi suất thực là gì?", "Blockchain hoạt động như thế nào?"):
             with self.subTest(question=question):
                 protected, _, _ = groq.protect_messages([question], NOW.date())
                 self.classify.return_value = classification("general", protected[0])
@@ -50,6 +52,53 @@ class SourceRouterTests(unittest.TestCase):
                 self.assertIn("kiến thức", self.chat(question).reply)
                 payload = self.provider.call_args.args[1]
                 self.assertNotIn("tools", payload)
+
+    def test_forecast_resists_spurious_public_clause(self):
+        question = "Dự báo giá vàng hôm nay và ngày mai thế nào?"
+        for proposed in ("ngày mai thế nào", "YESTERDAY_REF và ngày mai", question, None):
+            with self.subTest(proposed=proposed):
+                self.classify.return_value = classification("forecast", proposed, "both_days")
+                with patch.object(assistant_dialogue, "forecast_lines", return_value=["Dự báo từ DB"]) as forecast:
+                    reply = self.chat(question).reply
+                    self.assertIn("Dự báo từ DB", reply)
+                    self.assertNotIn("Thông tin trên web", reply)
+                    self.assertEqual(forecast.call_args.args[2:], ("both_days", "both"))
+        self.provider.assert_not_called()
+
+    def test_forecast_window_side_and_comparison_followups(self):
+        short = assistant_dialogue.market_request("giá vàng trong 3 ngày tới")
+        self.assertEqual((short.intent, short.future_days), ("forecast", 3))
+        self.classify.return_value = classification("forecast", None, "today")
+        question = "Dự báo giá vàng trong 5 ngày tới."
+        followups = ("Còn giá bán ra thì sao?", "Nếu chỉ xét 2 ngày tới thì sao?", "So sánh với hôm nay đi.")
+        with patch.object(assistant_dialogue, "forecasts_for_days", side_effect=lambda _, __, days: [
+            Mock(target_date=day, forecast=None) for day in days
+        ]) as lookup:
+            first = self.chat(question).reply
+            self.assertIn("5 ngày kể từ ngày mai", first)
+            self.assertTrue(all("chưa được phát hành" in section for section in first.split("\n\n")[:2]))
+            for index, future_days in enumerate((5, 2, 2), start=1):
+                messages = (question, *followups[:index])
+                state = assistant_dialogue.market_context(list(messages))
+                self.assertEqual((state.intent, state.future_days, state.side), ("forecast", future_days, "sell"))
+                reply = self.chat(*messages).reply
+                self.assertNotIn("Thông tin trên web", reply)
+                self.assertEqual(len(lookup.call_args.args[2]), 3 if index == 3 else 2)
+            self.assertIn("Chưa đủ dự báo để so sánh", reply)
+        self.provider.assert_not_called()
+        self.classify.assert_called_once()
+
+    def test_account_reads_use_owner_without_web(self):
+        for question, intent in (("Tài sản vàng hiện tại của tôi bao nhiêu?", "portfolio"),
+                                 ("Tôi đang lãi hay lỗ?", "profit"),
+                                 ("Tháng này tôi đã mua bao nhiêu vàng?", "statistics")):
+            with self.subTest(question=question), patch.object(assistant_dialogue, "answer", return_value="Dữ liệu chủ tài khoản") as read:
+                self.classify.return_value = classification(intent)
+                self.assertIn(sources.SIGN_IN, self.chat(question).reply)
+                self.assertEqual(self.chat(question, owner=OWNER).reply, "Dữ liệu chủ tài khoản")
+                self.assertEqual(read.call_args.args[1], OWNER)
+                self.assertEqual(read.call_args.args[2].intent, intent)
+        self.provider.assert_not_called()
 
     def test_wellbeing_does_not_echo_question_or_lose_affirmation(self):
         for owner in (None, OWNER):
@@ -82,7 +131,11 @@ class SourceRouterTests(unittest.TestCase):
         self.provider.assert_not_called()
 
     def test_public_branch_directory_weather_source_and_failures(self):
-        for question in ("SJC có chi nhánh nào ở TP.HCM?", "Cuối tuần Đà Nẵng có mưa không?"):
+        for question in ("SJC có chi nhánh nào ở TP.HCM?", "Cuối tuần Đà Nẵng có mưa không?",
+                         "Hôm nay có tin tức quốc tế nào ảnh hưởng đến giá vàng?",
+                         "Ngân hàng Nhà nước vừa có thông báo gì mới?",
+                         "SJC hiện có những chi nhánh nào tại Đà Nẵng?",
+                         "Tìm thông tin mới nhất về chính sách vàng của Việt Nam."):
             with self.subTest(question=question):
                 self.classify.return_value = classification("web", question)
                 self.provider.return_value = evidence("Dữ liệu công khai đã ghi nhận.")
@@ -101,6 +154,48 @@ class SourceRouterTests(unittest.TestCase):
         self.assertEqual(self.chat(question).reply.count(URL), 1)
         self.provider.side_effect = groq.Unavailable("TimeoutError")
         self.assertEqual(self.chat(question).reply, sources.PUBLIC_FAILURE)
+        self.provider.side_effect = groq.Unavailable("HTTP 403")
+        self.assertEqual(self.chat(question).reply, sources.PUBLIC_FAILURE)
+
+    def test_hybrid_without_safe_or_enabled_search_omits_web_section(self):
+        public = "giá vàng thế giới hôm nay biến động thế nào"
+        self.classify.return_value = classification("profit", public)
+        request = f"Danh mục vàng của tôi đang lãi bao nhiêu và {public}?"
+        with (patch.object(assistant_dialogue, "answer", return_value="Lãi của tài khoản"),
+              patch.dict("os.environ", {"GOLDWISE_BROWSER_SEARCH": "0"})):
+            self.assertEqual(self.chat(request, owner=OWNER).reply,
+                             "Lãi của tài khoản\n\n" + sources.WEB_DISABLED)
+        self.classify.return_value = classification("profit", "tôi đang có 2 chỉ")
+        with patch.object(assistant_dialogue, "answer", return_value="Lãi của tài khoản"):
+            self.assertEqual(self.chat("Tôi đang lời bao nhiêu và tôi đang có 2 chỉ?", owner=OWNER).reply,
+                             "Lãi của tài khoản")
+        self.provider.assert_not_called()
+
+    def test_market_comparison_sends_only_external_side(self):
+        public = "thông tin thị trường quốc tế mới nhất"
+        question = f"So sánh giá vàng hiện tại của GoldWise với {public}."
+        self.provider.return_value = evidence("Thông tin thị trường quốc tế có nguồn.")
+        with patch.object(assistant_dialogue, "current_quote", return_value="Giá SJC từ GoldWise"):
+            for proposed in (question, public):
+                self.classify.return_value = classification("market", proposed)
+                reply = self.chat(question).reply
+                self.assertIn("Giá SJC từ GoldWise", reply)
+                self.assertIn(URL, reply)
+                sent = json.loads(self.provider.call_args.args[1]["messages"][1]["content"])
+                self.assertEqual(sent, public)
+
+    def test_world_gold_assumption_does_not_create_sjc_portfolio_estimate(self):
+        question = "Nếu giá vàng thế giới tăng 2% thì tài sản vàng của tôi có thể thay đổi ra sao?"
+        self.classify.return_value = classification("portfolio_scenario")
+        with patch.object(assistant_dialogue, "answer", return_value="Giá trị hiện tại") as account:
+            self.assertIn(sources.SIGN_IN, self.chat(question).reply)
+            account.assert_not_called()
+            result = self.chat(question, owner=OWNER)
+            self.assertIn("chưa có mô hình quy đổi", result.reply)
+            self.assertIn("Giá trị hiện tại", result.reply)
+            self.assertEqual(account.call_args.args[1], OWNER)
+            self.assertIsNone(result.draft)
+        self.provider.assert_not_called()
 
     def test_directory_returns_distinct_verified_entries_from_one_source(self):
         entries = [{"text": f"Cửa hàng {index} · {index} phố Ví Dụ", "url": URL} for index in range(1, 5)]

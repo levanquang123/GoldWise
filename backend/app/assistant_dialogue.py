@@ -55,6 +55,12 @@ PRICE_QUESTION = re.compile(r"\b(du bao|gia (?:vang|sjc|mua|ban)|co nen (?:mua|b
                             r"(?:vang|sjc) (?:hom nay|ngay mai)|(?:hom nay|ngay mai).*bao nhieu tien|"
                             r"(?:mua|ban) (?:vang )?sjc.*(?:bay gio|hien tai).*gia nao)\b")
 FUTURE_TWO = r"ngay (?:kia|mot)|(?:hai|2) ngay nua"
+FUTURE_WINDOW = re.compile(r"\b([1-9]\d{0,2}|mot|hai|ba|bon|nam|sau|bay|tam|chin) ngay (?:toi|sap toi|ke tiep)\b")
+FORECAST_FOLLOW_UP = re.compile(
+    rf"(?:(?:the |vay )?con |neu chi xet |chi xet )?"
+    rf"(?:hom nay|hom qua|ngay mai|mai|{FUTURE_TWO}|{FUTURE_WINDOW.pattern}|so sanh voi hom nay)"
+    r"(?: thi sao| the nao| ra sao| di)?"
+)
 PRICE_FOLLOW_UP = re.compile(
     rf"^(?:(?:the |vay )?con )?(hom nay|ngay mai|mai|bay gio|{FUTURE_TWO}|"
     r"(?:gia )?(?:mua vao|ban ra)|[57] ngay(?: qua)?|tuan (?:nay|truoc)|"
@@ -108,8 +114,13 @@ def wellbeing_follow_up(messages: list[str]) -> str | None:
     return None
 
 
+def forecast_follow_up(message: str) -> bool:
+    return bool(FORECAST_FOLLOW_UP.fullmatch(message))
+
+
 def market_follow_up(message: str) -> bool:
-    return bool(PRICE_FOLLOW_UP.fullmatch(message) or LOCATION_FOLLOW_UP.fullmatch(message))
+    return bool(PRICE_FOLLOW_UP.fullmatch(message) or LOCATION_FOLLOW_UP.fullmatch(message)
+                or forecast_follow_up(message))
 
 
 def sjc_id(db: Session):
@@ -145,10 +156,14 @@ def current_quote(db: Session, now: datetime, side: str = "both",
     return reply
 
 
-def forecast_lines(db: Session, now: datetime, period: str, side: str, *, compare: bool = False) -> list[str]:
+def forecast_lines(db: Session, now: datetime, period: str, side: str, *, compare: bool = False,
+                   future_days: int | None = None) -> list[str]:
     today = now.astimezone(VIETNAM).date()
     offsets = {"today": (0,), "tomorrow": (1,), "day_after_tomorrow": (2,), "both_days": (0, 1)}
-    days = forecasts_for_days(db, now, tuple(today + timedelta(days=offset) for offset in offsets[period]))
+    requested = offsets[period] if future_days is None else tuple(range(1, min(future_days, 2) + 1))
+    if compare and 0 not in requested:
+        requested = (0, *requested)
+    days = forecasts_for_days(db, now, tuple(today + timedelta(days=offset) for offset in requested))
     sections = []
     for day in days:
         label = f"Dự báo giá chốt SJC TP.HCM ngày {day.target_date:%d/%m/%Y}"
@@ -160,14 +175,17 @@ def forecast_lines(db: Session, now: datetime, period: str, side: str, *, compar
         sections.append(f"**{label}**\n{quote_lines(row.predicted_price, row.predicted_sell_price, side)}\n"
                         f"Mô hình Naive · iGold chốt ngày {row.base_date:%d/%m/%Y} · "
                         f"Phát hành {issued:%H:%M %d/%m/%Y} (giờ Việt Nam).")
+    if future_days is not None and future_days > 2:
+        sections.append(f"Bạn hỏi {future_days} ngày kể từ ngày mai. GoldWise chỉ phát hành đến ngày mốt.")
     if compare:
-        if len(days) != 2 or any(day.forecast is None for day in days):
-            sections.append("Chưa đủ dự báo để so sánh hai ngày.")
-        else:
-            first, last = (day.forecast for day in days)
-            sections.append("**Ngày mai so với hôm nay**\n" + changes(
-                (first.predicted_price, first.predicted_sell_price),
-                (last.predicted_price, last.predicted_sell_price), side))
+        first = days[0].forecast
+        for day in days[1:]:
+            last = day.forecast
+            label = "Ngày mai" if day.target_date == today + timedelta(days=1) else day.target_date.strftime("%d/%m")
+            summary = (changes((first.predicted_price, first.predicted_sell_price),
+                               (last.predicted_price, last.predicted_sell_price), side)
+                       if first and last else "Chưa đủ dự báo để so sánh.")
+            sections.append(f"**{label} so với hôm nay**\n{summary}")
     return sections
 
 
@@ -239,10 +257,13 @@ class MarketRequest:
     live: bool = False
     quantity: tuple[Decimal, str] | None = None
     unsupported_product: bool = False
+    future_days: int | None = None
 
 
 def market_request(raw: str, previous: MarketRequest | None = None) -> MarketRequest | None:
     question = " ".join(normalized(raw).split()).strip(" ?.!")
+    if question.endswith(" cua goldwise"):
+        question = question.removesuffix(" cua goldwise")
     if PRIVATE_QUERY.search(question):
         return None
     region = REGION.search(question)
@@ -270,8 +291,19 @@ def market_request(raw: str, previous: MarketRequest | None = None) -> MarketReq
     window = next((name for phrase, name in (("7 ngay", "seven_days"), ("5 ngay", "five_days"),
                   ("tuan nay", "this_week"), ("tuan truoc", "last_week"))
                    if re.search(rf"\b{phrase}\b", question)), None)
+    count = None
+    if match := FUTURE_WINDOW.search(question):
+        number = match[1]
+        words = ("mot", "hai", "ba", "bon", "nam", "sau", "bay", "tam", "chin")
+        count = int(number) if number.isdecimal() else words.index(number) + 1
 
     if previous and market_follow_up(question):
+        if count and forecast_follow_up(question):
+            return replace(previous, intent="forecast", future_days=count, compare=False, quantity=None)
+        if previous.intent == "forecast" and forecast_follow_up(question):
+            if question.startswith("so sanh voi hom nay"):
+                compared = "both_days" if previous.period == "today" and previous.future_days is None else previous.period
+                return replace(previous, period=compared, compare=True)
         if LOCATION_FOLLOW_UP.fullmatch(question):
             return replace(previous, unsupported=unsupported if region else True)
         if quantity:
@@ -282,7 +314,7 @@ def market_request(raw: str, previous: MarketRequest | None = None) -> MarketReq
             return replace(previous, intent="trend", period=window, compare=False, live=False, quantity=None)
         if period:
             return replace(previous, intent="forecast" if period != "today" or previous.intent == "forecast" else "quote",
-                           period=period, compare=False, quantity=None)
+                           period=period, compare=False, quantity=None, future_days=None)
         if dealer_buy or dealer_sell:
             return replace(previous, side=side)
         if question.endswith("bay gio"):
@@ -303,13 +335,13 @@ def market_request(raw: str, previous: MarketRequest | None = None) -> MarketReq
     if unsupported_product:
         return MarketRequest("quote", unsupported=unsupported, unsupported_product=True)
     comparison = bool(re.search(r"\b(so sanh|so voi|tang|giam|chenh lech)\b", question))
-    if period in ("tomorrow", "day_after_tomorrow", "both_days") or re.search(r"\b(du bao|cuoi ngay)\b", question):
+    if count or period in ("tomorrow", "day_after_tomorrow", "both_days") or re.search(r"\b(du bao|cuoi ngay)\b", question):
         if period != "day_after_tomorrow" and OTHER_PERIOD.search(question):
             return MarketRequest("clarify_forecast", unsupported=unsupported)
         if period == "tomorrow" and comparison and today:
             period = "both_days"
         return MarketRequest("forecast", period or "today", side, unsupported,
-                             compare=bool(comparison and period == "both_days"))
+                             compare=bool(comparison and (period == "both_days" or count)), future_days=count)
     if TREND.search(question):
         if not window and (re.search(r"\b\d+ ngay\b", question) or OTHER_PERIOD.search(question)):
             return MarketRequest("clarify_window", unsupported=unsupported)
@@ -352,7 +384,8 @@ def market_answer(db: Session, request: MarketRequest | None, now: datetime) -> 
     if request.intent == "trend":
         return trend_answer(db, now, request.period, request.side, live=request.live)
     if request.intent == "forecast":
-        return "\n\n".join((*forecast_lines(db, now, request.period, request.side, compare=request.compare),
+        options = {"future_days": request.future_days} if request.future_days is not None else {}
+        return "\n\n".join((*forecast_lines(db, now, request.period, request.side, compare=request.compare, **options),
                            REFERENCE_NOTICE))
     if request.intent == "estimate":
         return current_quote(db, now, request.side, request.quantity)

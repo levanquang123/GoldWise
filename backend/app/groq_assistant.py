@@ -70,7 +70,7 @@ class Turn(BaseModel):
 class SourceTurn(Turn):
     intent: Literal["greeting", "thanks", "identity", "portfolio", "profit", "history", "statistics",
                     "market", "forecast", "forecast_comparison", "market_trend", "small_talk",
-                    "farewell", "goldwise_help", "trade", "clarify", "other", "general", "web"]
+                    "farewell", "goldwise_help", "trade", "clarify", "other", "general", "web", "portfolio_scenario"]
     public_question: str | None
 
 
@@ -78,6 +78,14 @@ SOURCE_PROMPT = """
 Additional routing: general is conversation or stable general knowledge (including informal greetings
 and how-are-you questions). Web is public current facts, weather, business locations or hours, and news.
 Only select market, forecast, forecast_comparison or market_trend for GoldWise SJC price data.
+An ordinary SJC forecast or quote, including multiple dates, is internal-only. "hôm nay và ngày mai"
+is one time range, and neither date nor a follow-up that only changes the date or side is a public question.
+For example "Dự báo giá vàng hôm nay và ngày mai thế nào?" is forecast, both_days, public_question=null.
+Use web for public market news, international market updates and named external sources.
+Stable educational questions need no web search. Keep answers concise and decline unrelated tasks.
+For hypothetical effects of a stated world-gold move on the user's holdings, select portfolio_scenario;
+the hypothetical assumption itself is not a web question. For "compare GoldWise's quote with the latest
+international news", select market and copy only the external topic after the comparison connector.
 For a mixed question select the GoldWise read intent and put the separate public search clause in
 public_question. For web or general put the standalone public clause in public_question.
 Copy one complete public clause verbatim from the latest input only, excluding conjunctions and private
