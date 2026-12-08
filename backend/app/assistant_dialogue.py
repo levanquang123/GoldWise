@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from backend.app import ollama_tunnel
 from backend.app.assistant_queries import answer_query, realized_in_period, vnd
-from backend.app.forecasts import forecasts_for_days
+from backend.app.forecasts import forecasts_for_days, history as forecast_history
 from backend.app.ledger import GRAMS_PER_UNIT
 from backend.app.market import SJC_PRODUCT, VIETNAM, domestic_history, domestic_status, latest_domestic
 from backend.app.tables import products, users
@@ -258,6 +258,59 @@ class MarketRequest:
     quantity: tuple[Decimal, str] | None = None
     unsupported_product: bool = False
     future_days: int | None = None
+    date_refs: tuple[str, ...] = ()
+    issued_yesterday: bool = False
+
+
+MARKET_DATE = re.compile(r"\b(?:\d{1,2}/\d{1,2}(?:/\d{4})?|hom nay|hom qua)\b")
+FORECAST_ERROR = re.compile(r"\b(sai(?: so| bao nhieu)?|dung (?:khong|chua)|chinh xac|doi chieu)\b")
+
+
+def resolve_market_day(value: str, today: date) -> date:
+    if value in {"hom nay", "hom qua"}:
+        return today - timedelta(days=int(value == "hom qua"))
+    day, month, *year = map(int, value.split("/"))
+    return date(year[0] if year else today.year, month, day)
+
+
+def compare_market_days(db: Session, now: datetime, request: MarketRequest, days: tuple[date, ...]) -> str:
+    today = now.astimezone(VIETNAM).date()
+    product = sjc_id(db)
+    values, sections = [], []
+    for day in sorted(days):
+        rows = domestic_history(db, product, day, day, 1, available_by=now) if product and day < today else []
+        quote = rows[0] if rows else latest_domestic(db, [product], now).get(product) if product and day == today else None
+        if day == today:
+            if quote is None or quote.observed_at is None or quote.observed_at.astimezone(VIETNAM).date() != day:
+                return f"Chưa có báo giá SJC cho ngày {day:%d/%m/%Y} để so sánh."
+            label = f"Báo giá SJC lúc {quote.observed_at.astimezone(VIETNAM):%H:%M %d/%m/%Y} (giờ Việt Nam)"
+        else:
+            label = f"Giá chốt iGold ngày {day:%d/%m/%Y}"
+        if quote is None:
+            return f"Chưa có {label.lower()} để so sánh."
+        sections.append(f"**{label}**\n{quote_lines(quote.buy_price, quote.sell_price, request.side)}")
+        values.append((quote.buy_price, quote.sell_price))
+    return "\n\n".join((*sections, "**Chênh lệch**\n" + changes(*values, request.side, percent=True)))
+
+
+def forecast_score(db: Session, now: datetime, request: MarketRequest, day: date) -> str:
+    published = now.astimezone(VIETNAM).date() - timedelta(days=1) if request.issued_yesterday else None
+    rows = forecast_history(db, now, 1, primary_only=True, latest_for_days=(day,), published_on=published,
+                            before_target_close=True)
+    if not rows:
+        return f"Chưa tìm thấy dự báo phù hợp cho ngày {day:%d/%m/%Y}."
+    row = rows[0]
+    issued = row.issued_at.astimezone(VIETNAM)
+    sections = [f"**Dự báo giá chốt SJC TP.HCM ngày {day:%d/%m/%Y}** · Phát hành {issued:%H:%M %d/%m/%Y}\n"
+                + quote_lines(row.predicted_price, row.predicted_sell_price, request.side)]
+    if row.actual_price is None:
+        sections.append(f"Chưa có giá chốt iGold ngày {day:%d/%m/%Y} để tính sai số.")
+    else:
+        sections.extend(("**Giá chốt iGold**\n" + quote_lines(row.actual_price, row.actual_sell_price, request.side),
+                         "**Sai lệch dự báo so với giá chốt**\n" + changes(
+                             (row.actual_price, row.actual_sell_price),
+                             (row.predicted_price, row.predicted_sell_price), request.side)))
+    return "\n\n".join(sections)
 
 
 def market_request(raw: str, previous: MarketRequest | None = None) -> MarketRequest | None:
@@ -335,6 +388,15 @@ def market_request(raw: str, previous: MarketRequest | None = None) -> MarketReq
     if unsupported_product:
         return MarketRequest("quote", unsupported=unsupported, unsupported_product=True)
     comparison = bool(re.search(r"\b(so sanh|so voi|tang|giam|chenh lech)\b", question))
+    date_refs = tuple(dict.fromkeys(MARKET_DATE.findall(question)))
+    if "du bao" in question and FORECAST_ERROR.search(question):
+        issued_yesterday = len(date_refs) == 2 and "hom qua" in date_refs and "hom nay" in date_refs
+        target = "hom nay" if issued_yesterday else date_refs[-1] if date_refs else None
+        if target:
+            return MarketRequest("forecast_score", side=side, unsupported=unsupported,
+                                 date_refs=(target,), issued_yesterday=issued_yesterday)
+    if comparison and "du bao" not in question and len(date_refs) == 2:
+        return MarketRequest("compare_dates", side=side, unsupported=unsupported, date_refs=date_refs)
     if count or period in ("tomorrow", "day_after_tomorrow", "both_days") or re.search(r"\b(du bao|cuoi ngay)\b", question):
         if period != "day_after_tomorrow" and OTHER_PERIOD.search(question):
             return MarketRequest("clarify_forecast", unsupported=unsupported)
@@ -373,6 +435,16 @@ def market_answer(db: Session, request: MarketRequest | None, now: datetime) -> 
         return None
     if request.unsupported or request.unsupported_product:
         return SJC_SCOPE
+    if request.date_refs:
+        try:
+            days = tuple(resolve_market_day(value, now.astimezone(VIETNAM).date()) for value in request.date_refs)
+        except ValueError:
+            return "Ngày bạn nhập chưa hợp lệ. Bạn có thể ghi theo dạng ngày/tháng/năm."
+        if request.intent == "forecast_score":
+            return forecast_score(db, now, request, days[0])
+        if len(set(days)) != 2:
+            return "Bạn hãy chọn hai ngày khác nhau để so sánh."
+        return compare_market_days(db, now, request, days)
     if request.intent == "clarify":
         return "Bạn muốn xem giá SJC hiện tại hay xem giá đã tăng giảm thế nào trong vài ngày qua?"
     if request.intent == "clarify_quantity":

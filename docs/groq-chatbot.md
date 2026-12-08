@@ -56,6 +56,8 @@ Lỗi gốc là bộ phân tách có thể coi “ngày mai thế nào?” sau c
 
 ### Kiểm tra thủ công
 
+Bản local bổ sung so sánh hai ngày cụ thể và đối chiếu sai số dự báo theo ngày mục tiêu. So hôm nay với ngày trước dùng báo giá SJC có giờ quan sát của hôm nay và giá chốt iGold của ngày trước. Khi hỏi sai số, GoldWise dùng giá chốt đã gắn với dự báo chính, hiển thị giờ phát hành và báo rõ nếu chưa có giá chốt. Câu hỏi nêu bản phát hành hôm qua sẽ chọn đúng ngày phát hành đó.
+
 Bật cờ trong **CMD local** tại thư mục gốc. Dùng `GROQ_API_KEY` từ cấu hình backend hiện có. Lượt xác minh ngày 08/12 thấy cả hai cờ tắt trong cấu hình local thường và có khóa Groq. Thử Browser Search bằng tiến trình riêng, qua HTTP trực tiếp tới Chat Completions với `openai/gpt-oss-20b`, `tools=[{"type":"browser_search"}]` và `tool_choice="required"`. Lượt chi nhánh xác nhận cặp endpoint/model hoạt động. Lượt tin tức cho thấy chất lượng nguồn và hạn mức vẫn phụ thuộc từng yêu cầu.
 
 ```cmd

@@ -304,6 +304,10 @@ def groq_reply(db: DBSession, user_id: UUID | None, messages: list[str], now: da
         return fallback()
 
     if isinstance(turn, groq_assistant.SourceTurn):
+        market_lookup = assistant_dialogue.market_request(messages[-1])
+        if (market_lookup and market_lookup.intent in {"compare_dates", "forecast_score"}
+                and not turn.public_question):
+            return ChatReply(reply=assistant_dialogue.market_answer(db, market_lookup, now), ai_online=True)
         general = turn.intent in {"general", "greeting", "small_talk", "thanks", "farewell"}
         mixed = turn.intent in assistant_sources.READ_INTENTS and bool(turn.public_question)
         if general or turn.intent == "web" or mixed:

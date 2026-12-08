@@ -67,7 +67,8 @@ class ForecastDay(BaseModel):
 
 def history(db: Session, now: datetime, limit: int, *, active_only: bool = False,
             primary_only: bool = False, latest_for_days: tuple[date, ...] = (),
-            through: date | None = None) -> list[Forecast]:
+            through: date | None = None, published_on: date | None = None,
+            before_target_close: bool = False) -> list[Forecast]:
     base = market_prices.alias("forecast_base")
     actual = market_prices.alias("forecast_actual")
     query = (
@@ -92,6 +93,10 @@ def history(db: Session, now: datetime, limit: int, *, active_only: bool = False
         query = query.where(predictions.c.target_date.in_(latest_for_days)).distinct(predictions.c.target_date)
     if through is not None:
         query = query.where(predictions.c.target_date <= through)
+    if published_on is not None:
+        query = query.where(predictions.c.publication_date == published_on)
+    if before_target_close:
+        query = query.where(predictions.c.issued_at < predictions.c.target_at)
     return [
         Forecast.model_validate({
             **row,

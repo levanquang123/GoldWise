@@ -65,6 +65,20 @@ class SourceRouterTests(unittest.TestCase):
                     self.assertEqual(forecast.call_args.args[2:], ("both_days", "both"))
         self.provider.assert_not_called()
 
+    def test_exact_date_lookups_override_classifier_clarification(self):
+        self.classify.return_value = classification("clarify")
+        with (patch.object(assistant_dialogue, "compare_market_days", return_value="Chênh lệch") as compare,
+              patch.object(assistant_dialogue, "forecast_score", return_value="Sai lệch") as score):
+            self.assertEqual(self.chat("Giá vàng hôm nay so với hôm qua thế nào?").reply, "Chênh lệch")
+            self.assertEqual({d.day for d in compare.call_args.args[3]}, {5, 6})
+            self.assertEqual(self.chat("Dự báo GoldWise cho ngày 05/12 sai bao nhiêu so với giá chốt?").reply,
+                             "Sai lệch")
+            self.assertEqual(score.call_args.args[3].day, 5)
+            self.chat("Dự báo GoldWise phát hành hôm qua cho hôm nay có đúng không?")
+            self.assertTrue(score.call_args.args[2].issued_yesterday)
+            self.assertEqual(score.call_args.args[3], NOW.date())
+        self.provider.assert_not_called()
+
     def test_forecast_window_side_and_comparison_followups(self):
         short = assistant_dialogue.market_request("giá vàng trong 3 ngày tới")
         self.assertEqual((short.intent, short.future_days), ("forecast", 3))
