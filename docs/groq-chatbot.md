@@ -18,7 +18,7 @@ Trong hội thoại đang mở, FastAPI xử lý trực tiếp các câu nhập 
 
 Phép đổi đơn vị đơn giản, truy vấn đúng hai mốc giá chốt, tra sai số theo kỳ và thông báo kỳ dự báo vượt phạm vi có thể xử lý ngay trong FastAPI. Những câu hỏi công khai cần tra nguồn ngoài vẫn phụ thuộc độ sẵn sàng của dịch vụ tìm kiếm.
 
-Câu hỏi về ý nghĩa chênh lệch mua–bán được giải thích trực tiếp. Nếu tìm chi nhánh, cửa hàng hoặc đại lý SJC mà dịch vụ tìm kiếm không xác minh được địa chỉ, trợ lý dẫn người dùng đến danh mục chính thức của SJC.
+Câu hỏi về ý nghĩa chênh lệch mua–bán được giải thích trực tiếp. Khi tìm chi nhánh, cửa hàng hoặc đại lý SJC, trợ lý chỉ hiển thị địa chỉ có nguồn trên tên miền chính thức. Nếu thiếu nguồn đạt điều kiện, trợ lý dẫn người dùng đến danh mục chính thức của SJC.
 
 ## Kiểm thử
 

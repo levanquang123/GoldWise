@@ -97,6 +97,14 @@ class SourceRouterTests(unittest.TestCase):
         self.classify.return_value = classification("web", question)
         self.provider.side_effect = groq.Unavailable("HTTP 429")
         self.assertIn(sources.SJC_DIRECTORY, self.chat(question).reply)
+        self.provider.side_effect = None
+        unverified = "https://directory.example/locations"
+        reply = evidence("Địa chỉ chưa có trong nguồn chính thức.", unverified)
+        reply["executed_tools"][0]["search_results"]["results"][0]["url"] = unverified
+        self.provider.return_value = reply
+        result = self.chat(question)
+        self.assertNotIn(unverified, result.reply)
+        self.assertIn(sources.SJC_DIRECTORY, result.reply)
         self.classify.side_effect = groq.Unavailable("HTTP 429")
         result = self.chat(question)
         self.assertFalse(result.ai_online)

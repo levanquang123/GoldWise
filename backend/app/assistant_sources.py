@@ -170,7 +170,7 @@ def evidence_urls(value: object) -> set[str]:
     return set()
 
 
-def web_reply(message: dict) -> str:
+def web_reply(message: dict, *, required_host: str | None = None) -> str:
     try:
         claims = json.loads(re.sub(r"^(?:\x60{3}json\s*)|(?:\s*\x60{3})$", "", message["content"].strip()))
     except (KeyError, ValueError):
@@ -192,6 +192,8 @@ def web_reply(message: dict) -> str:
             continue
         url, statement = claim.get("url"), claim.get("text")
         if (host := source_host(url)) and url in evidence and isinstance(statement, str):
+            if required_host and host.removeprefix("www.") != required_host:
+                continue
             # Groq may repeat the verified link in the claim. Keep it only in the source line.
             statement = re.sub(r"https?://[^\s<>\"']+", lambda match: (
                 host + match[0][len(url):] if match[0].rstrip(".,;!?)]") == url else match[0]
@@ -213,13 +215,17 @@ def answer(key: str, question: str | None, now: datetime, *, web: bool) -> str:
         return failure
     if web and not web_enabled():
         return WEB_DISABLED
+    directory = directory_reference(question) if web else None
     try:
         message = provider_message(key, question, now, web=web)
-        return web_reply(message) if web else message["content"].strip()[:1500] or failure
+        if web:
+            reply = web_reply(message, required_host="sjc.com.vn" if directory else None)
+            return directory if directory and reply == failure else reply
+        return message["content"].strip()[:1500] or failure
     except groq_assistant.Unavailable as error:
         if web:
             logger.info("Groq Browser Search unavailable: %s", error)
-        return failure
+        return directory or failure
 
 
 def without_source_urls(reply: str) -> str:
