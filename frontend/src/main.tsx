@@ -9,7 +9,7 @@ import { PortfolioAllocation } from './PortfolioAllocation'
 import { Icon } from './Icon'
 import { displayPercent, gramsPerChi, gramsPerLuong, vietnamDay as formatDate, vietnamTimestamp } from './format'
 import { ThemePicker } from './ThemePicker'
-import { parseTradeSentence, type SentenceDraft, type TradeUnit } from './tradeSentence'
+import type { SentenceDraft, TradeUnit } from './tradeSentence'
 import './styles.css'
 
 const moneyFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
@@ -161,47 +161,6 @@ function TradeForm({ products, editing, busy, confirmDisabled = false, initialTr
       </div>
     </form>
   )
-}
-
-function TradeSentence({ products, busy, onSave, onCancel }: {
-  products: Product[]; busy: boolean; onSave: (body: object) => void; onCancel: () => void
-}) {
-  const [input, setInput] = useState('')
-  const [parsed, setParsed] = useState<{ draft: SentenceDraft; revision: number }>()
-  const [error, setError] = useState('')
-
-  function createDraft(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const draft = parseTradeSentence(input, products, today())
-    if (!draft) {
-      setParsed(undefined)
-      setError('Hãy nhập một giao dịch mua hoặc bán đã thực hiện trong mỗi câu.')
-      return
-    }
-    setError('')
-    setParsed(previous => ({ draft, revision: (previous?.revision ?? 0) + 1 }))
-  }
-
-  return <div className="trade-sentence">
-    <form className="sentence-form" onSubmit={createDraft}>
-      <label>Câu ghi giao dịch bằng tiếng Việt
-        <textarea value={input} onChange={event => { setInput(event.target.value); setParsed(undefined); setError('') }}
-          rows={3} maxLength={300} required disabled={busy}
-          placeholder="Hôm qua mua 2 chỉ SJC, 12 triệu một chỉ, phí 50 nghìn." />
-      </label>
-      <div className="actions"><button type="submit" disabled={busy || !input.trim()}>{parsed ? 'Tạo lại bản nháp' : 'Tạo bản nháp'}</button>
-        {!parsed && <button type="button" className="secondary" onClick={onCancel} disabled={busy}>Hủy</button>}</div>
-    </form>
-    {error && <p className="error" role="alert">{error}</p>}
-    {parsed && <div className="sentence-draft">
-      <h4>Bản nháp giao dịch</h4>
-      {parsed.draft.questions.length > 0 ? <ul className="notice">
-        {parsed.draft.questions.map(question => <li key={question}>{question}</li>)}
-      </ul> : <p role="status">Kiểm tra các ô bên dưới trước khi lưu.</p>}
-      <TradeForm key={parsed.revision} products={products} editing={null} sentenceDraft={parsed.draft}
-        busy={busy} onSave={onSave} onCancel={onCancel} />
-    </div>}
-  </div>
 }
 
 type AssistantDraft = {
@@ -416,7 +375,7 @@ function TradeChat({ accountId, products, busy, expanded, onExpand, onMinimize, 
         setAiOnline(result.ai_online)
       }
       if (result.accepted) {
-        setMessages(result.reset_context ? [] : nextMessages)
+        setMessages(result.reset_context || result.draft ? [] : nextMessages)
         setTarget(result.target && result.operation ? { value: result.target, operation: result.operation } : undefined)
         setReview(undefined)
         setNewTrade(undefined)
@@ -711,7 +670,7 @@ function QuickPortfolio({ overviewRevision, onAccount, onExpired }: {
   overviewRevision: number; onAccount: () => void; onExpired: () => void
 }) {
   const [summary, setSummary] = useState<{ user: User; products: Product[]; portfolio: Portfolio }>()
-  const [draft, setDraft] = useState<TradeType | 'sentence'>()
+  const [draft, setDraft] = useState<TradeType>()
   const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -784,14 +743,11 @@ function QuickPortfolio({ overviewRevision, onAccount, onExpired }: {
     {!draft && <div className="actions quick-actions">
       <button type="button" disabled={loading || !summary?.products.length} onClick={() => { setSaved(false); setDraft('BUY') }}>Ghi mua</button>
       <button type="button" className="secondary" disabled={loading || !summary?.products.length} onClick={() => { setSaved(false); setDraft('SELL') }}>Ghi bán</button>
-      <button type="button" className="secondary" disabled={loading || !summary?.products.length} onClick={() => { setSaved(false); setDraft('sentence') }}>Ghi bằng câu</button>
     </div>}
     {draft && summary && <section className="quick-trade" aria-labelledby="quick-trade-title">
       <h3 id="quick-trade-title">Ghi giao dịch</h3>
-      {draft === 'sentence' ? <TradeSentence products={summary.products} busy={busy}
+      <TradeForm editing={null} products={summary.products} initialTrade={draft} busy={busy}
         onSave={body => void save(body)} onCancel={() => { setDraft(undefined); setSaveError('') }} />
-        : <TradeForm editing={null} products={summary.products} initialTrade={draft} busy={busy}
-          onSave={body => void save(body)} onCancel={() => { setDraft(undefined); setSaveError('') }} />}
       {saveError && <p role="alert" className="error">{saveError}</p>}
     </section>}
   </section>
@@ -931,7 +887,6 @@ function Dashboard({ user, onEnd, showTrades, assistantRevision, onTradeBusy }: 
   const [portfolio, setPortfolio] = useState<Portfolio>()
   const [trades, setTrades] = useState<Trade[]>([])
   const [editing, setEditing] = useState<Trade | null>(null)
-  const [sentenceMode, setSentenceMode] = useState(false)
   const [formRevision, setFormRevision] = useState(0)
   const [filters, setFilters] = useState(defaultFilters)
   const [offset, setOffset] = useState(0)
@@ -974,7 +929,6 @@ function Dashboard({ user, onEnd, showTrades, assistantRevision, onTradeBusy }: 
     try {
       await api(id === undefined ? '/transactions' : '/transactions/' + id, { session: true, accountId: user.id, method, body })
       setEditing(null)
-      if (method === 'POST') setSentenceMode(false)
       setFormRevision(value => value + 1)
       setOffset(0)
       setRevision(value => value + 1)
@@ -1029,13 +983,9 @@ function Dashboard({ user, onEnd, showTrades, assistantRevision, onTradeBusy }: 
     {showTrades && <section className="card" id="trade-form">
       <h2>{editing ? 'Sửa giao dịch' : 'Thêm giao dịch'}</h2>
       {!products.length && <p>Danh mục sản phẩm đang trống.</p>}
-      {!editing && !sentenceMode && <div className="actions"><button type="button" className="secondary" disabled={busy || !products.length}
-        onClick={() => { setSentenceMode(true); setActionError(''); setNotice('') }}>Ghi bằng câu</button></div>}
-      {sentenceMode && !editing ? <TradeSentence products={products} busy={busy} onSave={body => void changeTrade('POST', body)}
-        onCancel={() => { setSentenceMode(false); setActionError('') }} />
-      : <TradeForm key={editing?.id ?? 'new-' + formRevision} products={products} editing={editing} busy={busy}
+      <TradeForm key={editing?.id ?? 'new-' + formRevision} products={products} editing={editing} busy={busy}
         onCancel={editing ? () => { setEditing(null); setActionError('') } : undefined}
-        onSave={body => void changeTrade(editing ? 'PUT' : 'POST', body, editing?.id)} />}
+        onSave={body => void changeTrade(editing ? 'PUT' : 'POST', body, editing?.id)} />
       {actionError && <p className="error" role="alert">{actionError}</p>}
       {notice && <p role="status">{notice}</p>}
     </section>}
@@ -1069,7 +1019,6 @@ function Dashboard({ user, onEnd, showTrades, assistantRevision, onTradeBusy }: 
             <td className="actions">
               <button type="button" className="secondary" disabled={busy} onClick={() => {
                 setEditing(trade)
-                setSentenceMode(false)
                 setActionError('')
                 document.getElementById('trade-form')?.scrollIntoView({ block: 'start' })
               }}>Sửa</button>

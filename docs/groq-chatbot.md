@@ -14,6 +14,10 @@ Khách vẫn dùng luồng tra giá và dự báo từ GoldWise. Với tài kho�
 
 Groq trả JSON theo schema giới hạn. Backend đối chiếu khối lượng và ngày theo mã tham chiếu trong câu người dùng, kiểm lại đơn giá và phí từ văn bản gốc và yêu cầu người dùng xác nhận trước khi ghi giao dịch. Khi quá hạn mức, timeout, JSON lỗi hoặc thiếu khóa, chatbot giữ tra cứu cơ bản và biểu mẫu giao dịch. Nhật ký chỉ ghi mã HTTP hoặc loại lỗi của bước gọi model.
 
+Trong hội thoại đang mở, FastAPI xử lý trực tiếp các câu nhập giao dịch và câu bổ sung theo mẫu thông dụng. Người dùng có thể điền dần loại giao dịch, sản phẩm và khu vực, khối lượng, đơn giá, phí và ngày. Các trường rõ ràng được dùng để tạo bản nháp. Lượt tạo bản nháp và lượt xem lại chỉ trả dữ liệu để kiểm tra. Lượt xác nhận mới cập nhật lịch sử giao dịch. Khi trợ lý vừa hỏi mã để sửa hoặc hủy, người dùng có thể trả lời riêng bằng mã giao dịch.
+
+Phép đổi đơn vị đơn giản, truy vấn đúng hai mốc giá chốt, tra sai số theo kỳ và thông báo kỳ dự báo vượt phạm vi có thể xử lý ngay trong FastAPI. Những câu hỏi công khai cần tra nguồn ngoài vẫn phụ thuộc độ sẵn sàng của dịch vụ tìm kiếm.
+
 ## Kiểm thử
 
 Chạy trong CMD tại `D:\DEV\GoldWise`. Bộ offline dùng phản hồi mô phỏng để kiểm tra hợp đồng, quyền, giới hạn và luồng fallback. Bộ live chạy 40 câu tổng hợp qua bộ định tuyến GoldWise, dùng dữ liệu thử cho các hàm đọc sổ và gọi Groq thật khi cần AI. Các lượt Groq cách nhau khoảng 7 giây. Kết quả in số ca, độ trễ và loại sai khác.

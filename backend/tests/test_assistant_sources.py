@@ -42,7 +42,7 @@ class SourceRouterTests(unittest.TestCase):
         return trade_assistant.groq_reply(self.db, owner, list(messages), NOW)
 
     def test_general_vietnamese_invokes_model_without_web(self):
-        for question in ("Alo", "Khỏe ko?", "Một ounce vàng là gì?", "1 lượng vàng bằng bao nhiêu gram?",
+        for question in ("Alo", "Khỏe ko?", "Một ounce vàng là gì?",
                          "Lạm phát là gì?", "Tại sao USD tăng thì giá vàng thường biến động?",
                          "Giải thích lãi suất thực là gì?", "Blockchain hoạt động như thế nào?"):
             with self.subTest(question=question):
@@ -71,6 +71,8 @@ class SourceRouterTests(unittest.TestCase):
               patch.object(assistant_dialogue, "forecast_score", return_value="Sai lệch") as score):
             self.assertEqual(self.chat("Giá vàng hôm nay so với hôm qua thế nào?").reply, "Chênh lệch")
             self.assertEqual({d.day for d in compare.call_args.args[3]}, {5, 6})
+            self.assertEqual(self.chat("Giá chốt SJC ngày 05/12/2026 so với 04/12/2026 thế nào?").reply, "Chênh lệch")
+            self.assertEqual({d.day for d in compare.call_args.args[3]}, {4, 5})
             self.assertEqual(self.chat("Dự báo GoldWise cho ngày 05/12 sai bao nhiêu so với giá chốt?").reply,
                              "Sai lệch")
             self.assertEqual(score.call_args.args[3].day, 5)
@@ -78,6 +80,32 @@ class SourceRouterTests(unittest.TestCase):
             self.assertTrue(score.call_args.args[2].issued_yesterday)
             self.assertEqual(score.call_args.args[3], NOW.date())
         self.provider.assert_not_called()
+
+    def test_quick_conversion_and_out_of_scope_forecast_do_not_query_provider(self):
+        self.assertEqual(self.chat("2 chỉ bằng bao nhiêu gram?").reply, "2 chỉ = 7,5 gram.")
+        self.assertIn("ngoài phạm vi", self.chat("Dự báo giá vàng sau 2 tuần là bao nhiêu?").reply)
+        self.assertIn("Nếu bạn muốn tra giá", self.chat(
+            "Con vịt màu vàng có dự báo được giá vàng bằng tiếng quạc không?"
+        ).reply)
+        self.classify.assert_not_called()
+
+    def test_explicit_trade_follow_up_builds_reviewable_draft_without_provider(self):
+        self.db.scalar.return_value = OWNER
+        start = "Hôm qua tôi mua 2 chỉ vàng miếng SJC TP.HCM."
+        self.assertIn("đơn giá", self.chat(start, owner=OWNER).reply)
+        with_price = self.chat(start, "Giá 13 triệu đồng mỗi chỉ", owner=OWNER)
+        self.assertIn("Phí giao dịch", with_price.reply)
+        result = self.chat(start, "Giá 13 triệu đồng mỗi chỉ", "Miễn phí", owner=OWNER)
+        self.assertEqual(result.draft.model_dump(mode="json"), {
+            "product_id": str(OWNER), "type": "BUY", "quantity": "2", "unit": "chi",
+            "unit_price": "13000000", "fee": "0", "transaction_date": "2026-12-05",
+        })
+        self.db.commit.assert_not_called()
+        self.classify.assert_not_called()
+        self.assertIsNone(trade_assistant.simple_trade(
+            [start, "Hãy kể chuyện", "Miễn phí"], NOW.date()
+        ))
+        self.assertIn(sources.SIGN_IN, self.chat(start).reply)
 
     def test_forecast_window_side_and_comparison_followups(self):
         short = assistant_dialogue.market_request("giá vàng trong 3 ngày tới")
@@ -258,7 +286,7 @@ class SourceRouterTests(unittest.TestCase):
 
     def test_rejects_private_public_query_handles_offline_and_public_endpoint(self):
         self.classify.return_value = classification("web", "Tôi đã mua 20 triệu")
-        self.assertEqual(self.chat("Tôi đã mua 20 triệu").reply, sources.PUBLIC_FAILURE)
+        self.assertEqual(self.chat("Tôi đã mua 20 triệu").reply, sources.SIGN_IN)
         self.provider.assert_not_called()
         self.classify.side_effect = groq.Unavailable("JSONDecodeError")
         with patch.object(assistant_dialogue, "current_quote", return_value="quote"):

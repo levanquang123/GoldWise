@@ -56,6 +56,11 @@ PRICE_QUESTION = re.compile(r"\b(du bao|gia (?:vang|sjc|mua|ban)|co nen (?:mua|b
                             r"(?:mua|ban) (?:vang )?sjc.*(?:bay gio|hien tai).*gia nao)\b")
 FUTURE_TWO = r"ngay (?:kia|mot)|(?:hai|2) ngay nua"
 FUTURE_WINDOW = re.compile(r"\b([1-9]\d{0,2}|mot|hai|ba|bon|nam|sau|bay|tam|chin) ngay (?:toi|sap toi|ke tiep)\b")
+LONG_FORECAST = re.compile(
+    r"\b(?:(?:sau|trong) (?:\d+|mot|hai|ba|bon|nam) (?:tuan|thang|nam)|"
+    r"(?:\d+|mot|hai|ba|bon|nam) (?:tuan|thang|nam) (?:toi|nua|sap toi)|"
+    r"(?:tuan|thang|nam) (?:sau|toi))\b"
+)
 FORECAST_FOLLOW_UP = re.compile(
     rf"(?:(?:the |vay )?con |neu chi xet |chi xet )?"
     rf"(?:hom nay|hom qua|ngay mai|mai|{FUTURE_TWO}|{FUTURE_WINDOW.pattern}|so sanh voi hom nay)"
@@ -80,7 +85,7 @@ LOCATION_FOLLOW_UP = re.compile(r"^(?:(?:the |vay )?con )?o .+?(?: thi sao)?[?!.
 UNSUPPORTED_PRODUCT = re.compile(r"\b(vang nhan|trang suc|pnj|doji|bao tin|xau|vang the gioi)\b")
 QUANTITY = re.compile(r"\b(mot|nua|\d{1,9}(?:[,.]\d{1,6})?)\s*(luong|chi|gram)\b")
 HYPOTHETICAL = re.compile(r"\bneu (?:toi |minh |tui |em )?(mua|ban)\b")
-MARKET_TOPIC = re.compile(r"\b(gia vang|gia sjc|thi truong vang|gia mua vao|gia ban ra|du bao)\b")
+MARKET_TOPIC = re.compile(r"\b(gia vang|gia sjc|gia chot (?:vang )?sjc|thi truong vang|gia mua vao|gia ban ra|du bao)\b")
 QUOTE_REQUEST = re.compile(r"^(?:(?:cho minh|cho toi|tra|xem) )?(?:(?:gia (?:vang|sjc)|vang sjc|"
                            r"gia mua vao|gia ban ra)\b.*)?(?:bao nhieu|gia nao|the nao|ra sao|nhu sao)$")
 QUOTE_LABEL = re.compile(
@@ -90,6 +95,27 @@ QUOTE_LABEL = re.compile(
 SJC_SCOPE = "GoldWise hiện chỉ hỗ trợ báo giá vàng miếng SJC tại TP.HCM."
 WELLBEING = re.compile(r"(?:(?:ban|goldwise) )?(?:co )?(?:khoe|on)(?: khong| ko| k)?")
 WELLBEING_REPLY = "Mình vẫn ổn, cảm ơn bạn đã hỏi!"
+CONVERSION = re.compile(
+    r"(?:doi )?(\d{1,9}(?:[.,]\d{1,6})?)\s*(chi|luong|gram|g)(?: vang)?"
+    r"\s*(?:bang bao nhieu|la bao nhieu|sang)\s*(chi|luong|gram|g)"
+)
+
+
+def quick_public_answer(message: str) -> str | None:
+    question = " ".join(normalized(message).split()).strip(" ?.!")
+    if match := CONVERSION.fullmatch(question):
+        value, source, target = match.groups()
+        source = "gram" if source == "g" else source
+        target = "gram" if target == "g" else target
+        qty = Decimal(value.replace(",", "."))
+        converted = qty * GRAMS_PER_UNIT[source] / GRAMS_PER_UNIT[target]
+        labels = {"chi": "chỉ", "luong": "lượng", "gram": "gram"}
+        shown = format(round(converted, 6).normalize(), "f").replace(".", ",")
+        prefix = "≈" if converted != round(converted, 6) else "="
+        return f"{format(qty.normalize(), 'f').replace('.', ',')} {labels[source]} {prefix} {shown} {labels[target]}."
+    if re.search(r"\bco (?:the )?du bao (?:duoc )?(?:gia vang|gia sjc) bang tieng\b", question):
+        return "Nếu bạn muốn tra giá vàng, mình có thể xem giá SJC TP.HCM hoặc dự báo giá chốt đến ngày mốt."
+    return None
 
 
 def social_answer(message: str) -> str | None:
@@ -389,6 +415,8 @@ def market_request(raw: str, previous: MarketRequest | None = None) -> MarketReq
         return MarketRequest("quote", unsupported=unsupported, unsupported_product=True)
     comparison = bool(re.search(r"\b(so sanh|so voi|tang|giam|chenh lech)\b", question))
     date_refs = tuple(dict.fromkeys(MARKET_DATE.findall(question)))
+    if "du bao" in question and LONG_FORECAST.search(question):
+        return MarketRequest("forecast_limit", unsupported=unsupported)
     if "du bao" in question and FORECAST_ERROR.search(question):
         issued_yesterday = len(date_refs) == 2 and "hom qua" in date_refs and "hom nay" in date_refs
         target = "hom nay" if issued_yesterday else date_refs[-1] if date_refs else None
@@ -453,6 +481,8 @@ def market_answer(db: Session, request: MarketRequest | None, now: datetime) -> 
         return "Bạn muốn so sánh giá trong 5 ngày, 7 ngày hay tuần này?"
     if request.intent == "clarify_forecast":
         return "Bạn muốn xem dự báo cho hôm nay, ngày mai hay ngày mốt?"
+    if request.intent == "forecast_limit":
+        return "GoldWise hiện có dự báo giá chốt đến ngày mốt. Kỳ bạn hỏi nằm ngoài phạm vi dự báo."
     if request.intent == "trend":
         return trend_answer(db, now, request.period, request.side, live=request.live)
     if request.intent == "forecast":

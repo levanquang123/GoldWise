@@ -42,7 +42,8 @@ LOCAL_INTRO = ("Bạn có thể hỏi về tài sản, giá vốn, lịch sử m
                "Để ghi giao dịch, hãy mô tả giao dịch đã thực hiện. "
                "Để sửa hoặc hủy giao dịch đã lưu, hãy ghi mã, ví dụ sửa giao dịch #123.")
 ACTION = re.compile(r"^(?:toi muon |giup toi )?(sua|chinh sua|huy|xoa|bo) giao dich(?:\s+(?:so|ma))?\s*#?\s*(\d{1,19})[.!]?$")
-ACTION_PREFIX = re.compile(r"^(?:toi muon |giup toi )?(?:sua|chinh sua|huy|xoa|bo) giao dich\b")
+ACTION_PREFIX = re.compile(r"^(?:toi muon |giup toi )?(sua|chinh sua|huy|xoa|bo) giao dich\b")
+ACTION_ID = re.compile(r"^(?:(?:ma|so)(?: giao dich)?(?: la)? )?#?(\d{1,19})[.!]?$")
 IDENTIFIERS = re.compile(r"\S+@\S+|https?://|\b(sdt|cccd|cmnd|so tai khoan|so dien thoai)\b")
 CLOUD_RESTRICTED = re.compile(r"\b(ignore (?:the|all) (?:rules|instructions)|bo qua (?:quy tac|chi dan)|"
                               r"(?:tai khoan|danh muc) (?:cua )?(?:nguoi khac|tai khoan khac|khac))\b")
@@ -56,6 +57,18 @@ logger = logging.getLogger(__name__)
 MARKET_INTENTS = {"market", "forecast", "forecast_comparison", "market_trend"}
 ENTRY = re.compile(r"\b(?:ghi giao dich|(?:mua|ban)\s+(?:\d|mot\b|hai\b|ba\b|bon\b|nam\b|vang\b|sjc\b))")
 QUESTION = re.compile(r"\?|\b(?:bao nhieu|nhieu (?:khong|ko|k)|lich su|thong ke|co nen)\b")
+TRADE_START = re.compile(
+    r"^(?:(?:toi|minh|tui) (?:muon |can )?|giup toi )?ghi(?: lai)? giao dich(?: (mua|ban))?\b"
+    r"|^(?:(?:hom nay|hom qua|ngay \d{1,2}/\d{1,2}/\d{4}) )?(?:toi|minh|tui) (?:vua |da )?(mua|ban)\b"
+)
+TRADE_DETAIL = re.compile(
+    r"^(?:vang (?:mieng|sjc)\b|sjc\b|tai (?:tp\.?\s*hcm|ho chi minh)\b|(?:toi |minh )?da (?:mua|ban)$"
+    r"|(?:mua|ban)$|(?:khoi luong|so luong)\b|\d+(?:[.,]\d+)?\s*(?:chi|luong|gram|g)$"
+    r"|(?:gia|don gia|tong(?: tien)?|phi|tien cong|khong (?:mat |co )?phi|mien phi)\b"
+    r"|(?:la |do la )(?:don gia|tong tien)$|(?:ngay )?(?:hom nay|hom qua|\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2})$)"
+)
+SIMPLE_SJC = re.compile(r"\bsjc\b")
+TRADE_COMPLEX = re.compile(r"\b(?:va (?:toi |minh )?(?:mua|ban)|hoac|neu|vi du|du bao)\b")
 INTRO = "Tôi hỗ trợ ghi giao dịch vàng đã thực hiện. Bạn có thể bắt đầu bằng câu như: Hôm qua tôi mua 2 chỉ SJC."
 SYSTEM_INSTRUCTION = """
 You are GoldWise's transaction intake assistant. Extract at most one completed gold purchase or sale
@@ -258,6 +271,43 @@ def basic_reply(db: DBSession, user_id: UUID, request, today: date) -> ChatReply
                      accepted=False, ai_online=False)
 
 
+def simple_trade(messages: list[str], today: date) -> tuple[Extraction, list[str]] | None:
+    """Carry explicit facts forward for common trade drafts, including during provider throttling."""
+    turns = []
+    for raw in reversed(messages):
+        value = " ".join(normalized(raw).split()).rstrip(" .!")
+        if QUESTION.search(raw) or TRADE_PLAN.search(value) or TRADE_COMPLEX.search(value):
+            return None
+        turns.append("không phí" if value == "mien phi" else raw)
+        if TRADE_START.match(value):
+            break
+        if not TRADE_DETAIL.match(value):
+            return None
+    else:
+        return None
+
+    turns.reverse()
+    joined = normalized(" ".join(turns))
+    location = list(assistant_dialogue.REGION.finditer(joined))
+    if (assistant_dialogue.UNSUPPORTED_PRODUCT.search(joined)
+            or any(not assistant_dialogue.HCM.fullmatch(match[0]) for match in location)):
+        product = "unsupported"
+    else:
+        product = "SJC_HCM" if SIMPLE_SJC.search(joined) and location else None
+    directions = set().union(*(trade_directions(turn) for turn in turns))
+    if len(directions) > 1:
+        return None
+    trade_type = "BUY" if directions == {"mua"} else "SELL" if directions == {"ban"} else None
+    _, quantities, dates = groq_assistant.protect_messages(turns, today)
+    sizes = {item for item in quantities.values() if item.unit}
+    quantity = next(iter(sizes)) if len(sizes) == 1 else None
+    days = set(dates.values())
+    day = next(iter(days)) if len(days) == 1 else None
+    return Extraction(intent="trade", type=trade_type, product=product, quantity=quantity.value if quantity else None,
+                      unit=quantity.unit if quantity else None, unit_price=None, fee=None,
+                      transaction_date=day), turns
+
+
 def groq_reply(db: DBSession, user_id: UUID | None, messages: list[str], now: datetime, *,
                guest_source: str = "unknown") -> ChatReply:
     today = now.date()
@@ -277,9 +327,21 @@ def groq_reply(db: DBSession, user_id: UUID | None, messages: list[str], now: da
     if routing:
         if reply := assistant_dialogue.wellbeing_follow_up(messages):
             return ChatReply(reply=reply)
+        if reply := assistant_dialogue.quick_public_answer(messages[-1]):
+            return ChatReply(reply=reply, reset_context=True)
         if assistant_dialogue.market_follow_up(normalized(messages[-1]).strip(" ?.!")):
             if reply := assistant_dialogue.price_answer(db, messages, now):
                 return ChatReply(reply=reply)
+        market = assistant_dialogue.market_request(messages[-1])
+        if market and market.intent in {"compare_dates", "forecast_score", "forecast_limit"}:
+            clauses = assistant_sources.public_parts(messages[-1])
+            if sum(bool(clause.strip()) for clause in clauses) == 1:
+                return ChatReply(reply=assistant_dialogue.market_answer(db, market, now))
+    if transaction := simple_trade(messages, today):
+        if user_id is None:
+            return ChatReply(reply=assistant_sources.SIGN_IN, accepted=False)
+        extraction, intake = transaction
+        return extracted_reply(db, extraction, intake, ai_online=None)
     key = groq_assistant.configured_key()
     if not key:
         return fallback()
@@ -468,19 +530,27 @@ def chat(body: ChatInput, user_id: CurrentUser, db: DBSession, response: Respons
         last = normalized(messages[-1]).strip()
         if last.rstrip(".!") in {"huy ban nhap", "bo ban nhap", "bat dau lai"}:
             return ChatReply(reply="Đã bỏ bản nháp. " + LOCAL_INTRO, reset_context=True)
-        if match := ACTION.fullmatch(last):
-            identifier = int(match[2])
+        match = ACTION.fullmatch(last)
+        action, reference = match.groups() if match else (None, None)
+        if action is None and len(messages) > 1 and (reference_match := ACTION_ID.fullmatch(last)):
+            previous = normalized(messages[-2]).strip()
+            if (prefix := ACTION_PREFIX.match(previous)) and not ACTION.fullmatch(previous):
+                action, reference = prefix[1], reference_match[1]
+        if action is not None:
+            identifier = int(reference)
             if not 0 < identifier < 2**63:
                 raise HTTPException(404, "Không tìm thấy giao dịch.")
             target = owned_transaction(db, user_id, identifier)
-            editing = match[1] in {"sua", "chinh sua"}
+            editing = action in {"sua", "chinh sua"}
             return ChatReply(
                 reply=("Chỉnh thông tin trong biểu mẫu rồi xem lại thay đổi." if editing
                        else "Hãy xem lại giao dịch cần hủy trước khi xác nhận."),
                 target=target, operation="update" if editing else "delete", reset_context=True,
             )
-        if ACTION_PREFIX.match(last):
-            return ChatReply(reply="Hãy cho biết mã giao dịch, ví dụ sửa giao dịch #123. Bạn có thể hỏi lịch sử để tìm mã.")
+        if prefix := ACTION_PREFIX.match(last):
+            verb = "sửa" if prefix[1] in {"sua", "chinh sua"} else "hủy"
+            return ChatReply(reply=f"Hãy cho biết mã giao dịch cần {verb}, "
+                             "ví dụ #123. Bạn có thể hỏi lịch sử để tìm mã.")
         if cloud:
             return groq_reply(db, user_id, messages, now)
         request = read_request(messages)

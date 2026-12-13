@@ -43,8 +43,6 @@ button.account-link { background: transparent; color: var(--text); padding: .4re
 .quick-trade h3 { margin: 0 0 .85rem; }
 .trade-submit { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .6rem; grid-column: 1 / -1; padding: .8rem; background: var(--surface); border-radius: .5rem; }
 .trade-total { display: flex; flex-wrap: wrap; gap: .45rem; }
-.sentence-form { display: grid; gap: .75rem; }
-.sentence-form textarea { width: 100%; resize: vertical; padding: .65rem; border: 1px solid var(--control-border); border-radius: .4rem; color: inherit; font: inherit; }
 .sentence-draft { margin-top: 1rem; padding-top: .8rem; border-top: 1px solid var(--border); }
 .sentence-draft h4 { margin: 0 0 .4rem; }
 .sentence-draft ul { padding-left: 1.9rem; }
@@ -265,7 +263,7 @@ button.secondary:hover:not(:disabled) { color: var(--text); background: var(--su
 button:disabled { opacity: .62; }
 .brand nav button:hover:not(:disabled), button.text-action:hover:not(:disabled), button.account-link:hover:not(:disabled) { background: var(--surface); }
 input, select, textarea { border-radius: .6rem; }
-textarea, .sentence-form textarea { background: var(--card); }
+textarea { background: var(--card); }
 ::placeholder { color: var(--muted); opacity: 1; }
 .card { min-width: 0; border-radius: 1rem; box-shadow: var(--card-shadow); }
 .workspace-title { gap: .9rem; }
