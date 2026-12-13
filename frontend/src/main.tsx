@@ -176,13 +176,15 @@ function AssistantMessage({ text }: { text: string }) {
   const sourceRows = new Set<number>()
   for (let row = 1; row < lines.length; row++) {
     const current = /^\s*Nguồn ([\w.-]+) · (.+?)\s*$/.exec(lines[row])
-    if (!current || !lines[row - 1].trimStart().startsWith('- ')) continue
+    if (!current) continue
     const [, host, content] = current
     const link = /^\[https?:\/\/[^\]]+\]\((https?:\/\/\S+)\)$/.exec(content)?.[1] ?? content
     if (!/^https?:\/\/[^\s<>]+$/i.test(link)) continue
     try {
       const url = new URL(link)
       if (url.hostname !== host.toLowerCase() || url.username || url.password) continue
+      // The official SJC directory can be cited on its own when search finds no verified address.
+      if (!lines[row - 1].trimStart().startsWith('- ') && url.href !== 'https://sjc.com.vn/he-thong-cua-hang') continue
       const source = sources.get(url.href) ?? { host, number: sources.size + 1 }
       sources.set(url.href, source)
       sourceRows.add(row)
