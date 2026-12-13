@@ -18,6 +18,8 @@ Trong hội thoại đang mở, FastAPI xử lý trực tiếp các câu nhập 
 
 Phép đổi đơn vị đơn giản, truy vấn đúng hai mốc giá chốt, tra sai số theo kỳ và thông báo kỳ dự báo vượt phạm vi có thể xử lý ngay trong FastAPI. Những câu hỏi công khai cần tra nguồn ngoài vẫn phụ thuộc độ sẵn sàng của dịch vụ tìm kiếm.
 
+Câu hỏi về ý nghĩa chênh lệch mua–bán được giải thích trực tiếp. Nếu tìm chi nhánh, cửa hàng hoặc đại lý SJC mà dịch vụ tìm kiếm không xác minh được địa chỉ, trợ lý dẫn người dùng đến danh mục chính thức của SJC.
+
 ## Kiểm thử
 
 Chạy trong CMD tại `D:\DEV\GoldWise`. Bộ offline dùng phản hồi mô phỏng để kiểm tra hợp đồng, quyền, giới hạn và luồng fallback. Bộ live chạy 40 câu tổng hợp qua bộ định tuyến GoldWise, dùng dữ liệu thử cho các hàm đọc sổ và gọi Groq thật khi cần AI. Các lượt Groq cách nhau khoảng 7 giây. Kết quả in số ca, độ trễ và loại sai khác.

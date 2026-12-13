@@ -103,6 +103,12 @@ CONVERSION = re.compile(
 
 def quick_public_answer(message: str) -> str | None:
     question = " ".join(normalized(message).split()).strip(" ?.!")
+    if re.fullmatch(
+        r"(?:giai thich )?(?:muc |khoang )?chenh lech (?:giua )?gia mua(?: vao)? va (?:gia )?ban(?: ra)?"
+        r"(?: (?:la gi|nghia la gi|nghia gi))?", question,
+    ):
+        return ("Chênh lệch mua–bán là giá cửa hàng bán ra trừ giá cửa hàng mua vào. "
+                "Khi mua vàng, bạn xem giá bán ra. Khi bán vàng, bạn xem giá mua vào.")
     if match := CONVERSION.fullmatch(question):
         value, source, target = match.groups()
         source = "gram" if source == "g" else source

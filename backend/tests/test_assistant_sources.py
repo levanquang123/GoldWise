@@ -89,6 +89,20 @@ class SourceRouterTests(unittest.TestCase):
         ).reply)
         self.classify.assert_not_called()
 
+    def test_spread_definition_and_sjc_directory_on_provider_failure(self):
+        self.assertIn("giá cửa hàng bán ra trừ giá cửa hàng mua vào",
+                      self.chat("Chênh lệch giá mua và bán là gì?").reply)
+        self.classify.assert_not_called()
+        question = "Chi nhánh SJC ở Đà Nẵng ở đâu?"
+        self.classify.return_value = classification("web", question)
+        self.provider.side_effect = groq.Unavailable("HTTP 429")
+        self.assertIn(sources.SJC_DIRECTORY, self.chat(question).reply)
+        self.classify.side_effect = groq.Unavailable("HTTP 429")
+        result = self.chat(question)
+        self.assertFalse(result.ai_online)
+        self.assertIn(sources.SJC_DIRECTORY, result.reply)
+        self.assertNotIn(sources.SJC_DIRECTORY, result._history_reply)
+
     def test_explicit_trade_follow_up_builds_reviewable_draft_without_provider(self):
         self.db.scalar.return_value = OWNER
         start = "Hôm qua tôi mua 2 chỉ vàng miếng SJC TP.HCM."

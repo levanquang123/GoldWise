@@ -22,6 +22,7 @@ WEB_DISABLED = "Tra cứu web hiện chưa được bật."
 MAX_WEB_ITEMS = 6
 GENERAL_FAILURE = "Mình chưa trả lời được câu hỏi này. Bạn thử lại sau nhé."
 SIGN_IN = "Bạn cần đăng nhập để xem dữ liệu tài khoản hoặc ghi giao dịch."
+SJC_DIRECTORY = "https://sjc.com.vn/he-thong-cua-hang"
 CLAUSE = re.compile(r"[,;!?]\s*|\s+(?:và|va|đồng thời|dong thoi)\s+", re.IGNORECASE)
 PRIVATE_SUBJECT = re.compile(
     r"\b(tai khoan|tai san|danh muc|giao dich|gia von|loi nhuan|so du|lai lo|lai bao nhieu|"
@@ -94,6 +95,17 @@ def comparison_parts(latest: str) -> tuple[str, str] | None:
 
 def public_parts(latest: str) -> list[str] | tuple[str, str]:
     return comparison_parts(latest) or CLAUSE.split(latest)
+
+
+def directory_reference(question: str) -> str | None:
+    text = normalized(question)
+    if PRIVATE_SUBJECT.search(text) or contains_private_text(question):
+        return None
+    if re.search(r"\bsjc\b", text) and re.search(r"\b(chi nhanh|cua hang|dai ly)\b", text):
+        if len([part for part in public_parts(question) if part.strip()]) == 1:
+            return ("Bạn có thể xem địa chỉ theo tỉnh hoặc thành phố trong danh mục cửa hàng chính thức của SJC."
+                    f"\nNguồn sjc.com.vn · {SJC_DIRECTORY}")
+    return None
 
 
 def provider_message(key: str, question: str, now: datetime, *, web: bool) -> dict:

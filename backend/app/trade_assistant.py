@@ -317,6 +317,10 @@ def groq_reply(db: DBSession, user_id: UUID | None, messages: list[str], now: da
         report("lookup")
         return ChatReply(reply=answer_query(db, user_id, request, today))
     def fallback() -> ChatReply:
+        if routing and (reference := assistant_sources.directory_reference(messages[-1])):
+            result = ChatReply(reply=reference, ai_online=False)
+            result._history_reply = assistant_sources.without_source_urls(reference)
+            return result
         if routing and (reply := assistant_dialogue.price_answer(db, messages, now)):
             return ChatReply(reply=reply, ai_online=False)
         if user_id is None:
@@ -386,6 +390,8 @@ def groq_reply(db: DBSession, user_id: UUID | None, messages: list[str], now: da
                     return ChatReply(reply=assistant_dialogue.market_answer(db, market, now), ai_online=True)
             if not mixed or standalone:
                 reply = assistant_sources.answer(key, question, now, web=not general)
+                if reply in (assistant_sources.PUBLIC_FAILURE, assistant_sources.GENERAL_FAILURE):
+                    reply = assistant_sources.directory_reference(messages[-1]) or reply
                 if general and (reply.endswith("?") or reply == assistant_sources.GENERAL_FAILURE):
                     reply = assistant_dialogue.social_answer(messages[-1]) or reply
                 result = ChatReply(reply=reply, ai_online=True)
